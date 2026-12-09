@@ -22,6 +22,7 @@ export default ts.config(
             'dist/**',
             'package/**',
             'contract-fixture/**',
+            '_dev_/vendor/**',
             'pnpm-lock.yaml',
             'package-lock.json',
             'yarn.lock',

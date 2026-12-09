@@ -65,16 +65,18 @@ the run (`$GITHUB_EVENT_PATH`), waits up to five minutes for
   when the version has a semver pre-release part (`4.2.0-beta.1`). The number alone decides, never
   GitHub's pre-release flag or an npm dist-tag: a maintenance release of an older line is no
   pre-release, and every app on that line installs it.
-- The release's notes: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000
-  code points with `…`. A fence the cut text leaves open, `…` included, is closed on the next line
-  with its own indentation, character and length, or Mattermost would render the links as code: a
-  closing fence with `…` after it closes nothing, and one at the margin would end the list item an
-  indented fence is in and open a block of its own. Every `@` followed by `all`, `channel`
-  or `here`, in any case and whatever follows (`@Channel:`, `@allison`), gets a zero-width space
-  after it, so the post never notifies the whole channel; other `@` words, such as `@babel/core`,
-  are left as written. Empty notes leave no line.
-- A blank line, and the links to the version on npm and to
+- On the next line, the links to the version on npm and to
   `https://github.com/langsys/langsys-js-svelte/releases/tag/vX.Y.Z`.
+- A blank line, and the release's notes, last, as the Langsys API's deploy notice puts its changes
+  after its facts: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000 code
+  points with `…`. A code block or a list the cut leaves open runs to the end of the post and holds
+  only notes, so it never reaches the links, and nothing is appended to close it: whether a cut
+  leaves a block open depends on CommonMark's whole reading of list items (a fence on the marker
+  line, lazy continuation lines, tabs), and a closing fence written where none is open opens a
+  block instead. Every `@` followed by `all`, `channel` or `here`, in any case and whatever follows
+  (`@Channel:`, `@allison`), gets a zero-width space after it, so the post never notifies the whole
+  channel; other `@` words, such as `@babel/core`, are left as written. Empty notes add nothing,
+  and the post ends at the links.
 
 The notes go from a file into `jq`, never through an environment variable or an argument: a release
 body can reach 125,000 characters, and Linux allows one variable or one argument 128 KiB. `jq`
@@ -113,7 +115,12 @@ grow, and an end-anchored trim over a long body takes seconds.
   script from release event files against a stand-in for Mattermost's API that accepts only the post
   above, a stand-in for `npm` that answers only the read above (and the real npm against a registry
   that never answers), one for `gh`, and recorders in front of `curl` and `jq` that note their command
-  line and which secrets their environment holds. It reads both workflows' wiring too: the step after the
+  line and which secrets their environment holds. Posts cut inside a code block, a fence under a
+  list item or on its marker line, and a list item's paragraph are rendered with both of
+  Mattermost's renderers, which must show the links as links: its fork of marked on the web and
+  desktop, kept in `_dev_/vendor/mattermost-marked/` as the commit Mattermost's webapp pins (it is
+  not on npm; the test checks its hash), and `commonmark` for the mobile apps. It reads both
+  workflows' wiring too: the step after the
   publish, only on its success, `continue-on-error`, its time limit, no release notes in its `env:`
   or `run:`, each secret under the name the script reads, and dry runs handed only whether each
   secret is set.

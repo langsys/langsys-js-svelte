@@ -17,12 +17,21 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const commonmark = require('commonmark');
+// lib/marked.js of mattermost/marked at 467bc9e99fc75d69424188dfbea7fe0409a9fc15, the commit Mattermost's
+// webapp pins (webapp/channels/package.json), byte for byte, with its LICENSE beside it. It is not on
+// npm, and an npm dependency would fetch it from GitHub in every `npm ci`, the publish's included.
+const markedFork = require('./vendor/mattermost-marked/marked.cjs');
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, '_dev_', 'announce-release.sh');
@@ -232,11 +241,32 @@ function message(result) {
     return JSON.parse(result.posts[0].body).message;
 }
 
+/**
+ * Mattermost renders a post with its fork of marked on the web and desktop, and with its fork of
+ * commonmark.js, which reads blocks as CommonMark does, in the mobile apps. A cut can leave a block
+ * open, which the two read differently, so a cut post is checked in both: which of them render the
+ * post's two links as links rather than as code.
+ */
+const RENDERERS = {
+    'marked fork': (markdown) => markedFork(markdown),
+    commonmark: (markdown) => new commonmark.HtmlRenderer().render(new commonmark.Parser().parse(markdown)),
+};
+const BOTH = Object.keys(RENDERERS);
+function linkedBy(post) {
+    const links = [`https://www.npmjs.com/package/${PACKAGE}/v/4.2.0`, `https://github.com/${REPO}/releases/tag/v4.2.0`];
+    return BOTH.filter((name) => {
+        const html = RENDERERS[name](post);
+        return links.every((href) => html.includes(`<a href="${href}">`));
+    });
+}
+
+/** The message: its first line, the links on the next, then a blank line and the notes, if any. */
 function expected(version, notes, { label = '', tag = `v${version}` } = {}) {
     return (
-        `**${PACKAGE} ${version}**${label} released${notes ? `\n${notes}` : ''}\n\n` +
+        `**${PACKAGE} ${version}**${label} released\n` +
         `[npm](https://www.npmjs.com/package/${PACKAGE}/v/${version}) · ` +
-        `[Release notes](https://github.com/${REPO}/releases/tag/${tag})`
+        `[Release notes](https://github.com/${REPO}/releases/tag/${tag})` +
+        (notes ? `\n\n${notes}` : '')
     );
 }
 
@@ -318,7 +348,7 @@ test('@all, @channel and @here in any case cannot notify the channel; other @-wo
     assert.equal(message(result), expected('4.2.0', `${z}channel ${z}Here ${z}ALL: ${z}Channel: ${z}allison ${z}heresy @babel/core @sveltejs/kit`));
 });
 
-test('empty notes leave no line', async () => {
+test('empty notes leave the post ending at the links', async () => {
     for (const body of ['', null, '\r\n\n  \n']) {
         assert.equal(message(await post({ body })), expected('4.2.0', ''), JSON.stringify(body));
     }
@@ -335,43 +365,41 @@ test('notes over 3,000 code points are cut at 3,000 with …', async () => {
     assert.equal(message(await post({ body: onSpace })), expected('4.2.0', 'a'.repeat(2998) + '…'));
 });
 
-test('a cut inside a fence closes it after the …, with its own character and length', async () => {
+test('a cut leaves the links above the notes rendering as links, whatever block it leaves open', async () => {
+    // Nothing is appended: a block the cut leaves open runs to the end of the post, below the links.
     const cases = [
-        ['Intro.\n\n```ts\n', '```'],
-        ['Intro.\n\n~~~~\n', '~~~~'],
-        // A shorter fence inside a longer one does not close it.
-        ['Intro.\n\n````md\n```\ninner\n```\n', '````'],
-        // A fence in a list item is closed in the item, at the opening fence's indentation: one at the
-        // margin would end the item, and the fence with it, and open a block of its own.
-        ['- Item:\n\n  ```ts\n  ', '  ```'],
+        ['inside a fenced code block', 'Intro.\n\n```ts\n' + 'x'.repeat(3100) + '\n```\n'],
+        ['inside a fence under a list item', '- Item:\n\n  ```ts\n  ' + 'x'.repeat(3100) + '\n  ```\n'],
+        ['inside a fence on a list item’s marker line', '- ```bash\n  ' + 'x'.repeat(3100) + '\n  ```\n'],
+        ['inside a list item’s paragraph', '- Item ' + 'word '.repeat(700) + '\n- Next\n'],
     ];
-    for (const [head, close] of cases) {
-        const body = head + 'x'.repeat(3100) + `\n${close}\n`;
-        assert.equal(message(await post({ body })), expected('4.2.0', head + 'x'.repeat(3000 - head.length) + `…\n${close}`), head);
+    for (const [where, body] of cases) {
+        const notes = [...body].slice(0, 3000).join('').trimEnd() + '…';
+        const sent = message(await post({ body }));
+        assert.equal(sent, expected('4.2.0', notes), where);
+        assert.ok(sent.endsWith('…'), where);
+        assert.deepEqual(linkedBy(sent), BOTH, where);
     }
-    const closed = '```\ncode\n```\n' + 'y'.repeat(3100);
-    assert.equal(message(await post({ body: closed })), expected('4.2.0', closed.slice(0, 3000) + '…'));
-    // Three backticks with a backtick after them are inline code, not a fence.
-    const inline = '```npm i langsys-js-svelte```\n' + 'y'.repeat(3100);
-    assert.equal(message(await post({ body: inline })), expected('4.2.0', inline.slice(0, 3000) + '…'));
+    // Control: the same post with the links below the notes, which a fence at the margin the cut
+    // leaves open then holds in CommonMark: cut inside it, or just after its closing fence, which the
+    // … turns into a line that closes nothing. (marked shows a fence left open at the end of a post as
+    // plain text; in a list item, the margin links end the item and its block wherever they stand.)
+    const fence = 'Intro.\n\n```ts\ncode\n```';
+    const afterFence = 'x'.repeat(3000 - fence.length) + fence + '\n\nMore. ' + 'y'.repeat(200);
+    const sentAfterFence = message(await post({ body: afterFence }));
+    assert.ok(sentAfterFence.endsWith('```…'));
+    assert.deepEqual(linkedBy(sentAfterFence), BOTH);
+    const [title, links] = expected('4.2.0', '').split('\n');
+    for (const body of [cases[0][1], afterFence]) {
+        const notes = [...body].slice(0, 3000).join('') + '…';
+        assert.deepEqual(linkedBy(`${title}\n${notes}\n\n${links}`), ['marked fork'], body.slice(-40));
+    }
 });
 
-test('a cut that ends on a closing fence still closes it: a fence with … after it closes nothing', async () => {
-    // As every release body ends: a fence, a blank line, then more. The cut, at 3,000 code points,
-    // ends on the closing fence, or in the whitespace after it, which the trim takes away.
-    const cases = [
-        ['```ts\ncode\n```', '', '\n\n**Full changelog:** x'],
-        ['```ts\ncode\n```', '\n', '\n**Full changelog:** x'],
-        ['```ts\ncode\n```', '\n \n', '**Full changelog:** x'],
-        // A closing fence longer than the opening one closes it from its third backtick on.
-        ['```\ncode\n````', '', '`\n\nAfter.'],
-    ];
-    for (const [fence, cutWhitespace, more] of cases) {
-        const head = 'x'.repeat(3000 - 2 - fence.length - cutWhitespace.length) + '\n\n' + fence;
-        assert.equal([...(head + cutWhitespace)].length, 3000);
-        const body = head + cutWhitespace + more + 'y'.repeat(200);
-        assert.equal(message(await post({ body })), expected('4.2.0', `${head}…\n\`\`\``), JSON.stringify(cutWhitespace));
-    }
+test('the marked fork the post is rendered with is the one Mattermost pins, byte for byte', () => {
+    const file = readFileSync(join(ROOT, '_dev_', 'vendor', 'mattermost-marked', 'marked.cjs'));
+    assert.equal(createHash('sha256').update(file).digest('hex'), '7a7e73ca0aad7145c2c38ff4d02ae431c264221f6fa1771dfa662f125e60789c');
+    assert.match(readFileSync(join(ROOT, '_dev_', 'vendor', 'mattermost-marked', 'LICENSE'), 'utf8'), /^Copyright \(c\) 2011-2014, Christopher Jeffrey/);
 });
 
 test("a 125,000-character body, GitHub's largest, is posted", async () => {

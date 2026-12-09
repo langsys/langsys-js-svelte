@@ -22,13 +22,14 @@
 #     when the version has a semver pre-release part (1.0.0-beta.1). The number alone decides, never
 #     GitHub's pre-release flag or an npm dist-tag: a maintenance release of an older line is no
 #     pre-release, and every app on that line installs it;
-#   - the release notes: carriage returns dropped, trailing whitespace trimmed, cut at 3,000 code
-#     points with "…". A fence the text leaves open with the "…" on it is closed on the next line,
-#     with its own indentation, character and length: a fence with text after it closes nothing, and
-#     one at the margin would end a list item the open one is in. Every @ followed by all, channel or
-#     here in any case gets a zero-width space after it, so the post never notifies the whole
-#     channel. Empty notes leave no line at all;
-#   - a blank line, and the npm page and https://github.com/<owner>/<repo>/releases/tag/<tag>.
+#   - on the next line, the npm page and https://github.com/<owner>/<repo>/releases/tag/<tag>;
+#   - a blank line, and the release notes, last: carriage returns dropped, trailing whitespace
+#     trimmed, cut at 3,000 code points with "…", and every @ followed by all, channel or here in any
+#     case given a zero-width space after it, so the post never notifies the whole channel. A code
+#     block or list the cut leaves open runs to the end of the post, below the links, and nothing is
+#     appended to close it: whether a cut leaves a block open depends on CommonMark's whole reading of
+#     list items, and a closing fence where none is open opens a block. Empty notes add nothing, and
+#     the post ends at the links.
 # The notes go from a file into jq and never through the environment or an argument: a release body
 # can reach 125,000 characters, and Linux refuses one variable or one argument over 128 KiB. jq
 # cleans and cuts them as code points, trimming by scanning back from the end; regular expressions
@@ -90,37 +91,25 @@ missing_secrets() {
 # The post, from a release event file on stdin ({"release": {tag_name, body}}). The channel reaches
 # jq in its environment, which only the user running it can read, never on its command line.
 payload() {
-    MATTERMOST_BOT_CHANNEL_ID=${MATTERMOST_BOT_CHANNEL_ID:-} jq -c --arg package "$package" --arg repo "$repo" --argjson limit "$NOTES_LIMIT" '
+    MATTERMOST_BOT_CHANNEL_ID=${MATTERMOST_BOT_CHANNEL_ID:-} \
+        jq -c --arg package "$package" --arg repo "$repo" --argjson limit "$NOTES_LIMIT" '
         def blank: . == 32 or . == 9 or . == 10 or . == 11 or . == 12;
         def rtrim: (first(range(length - 1; -1; -1) as $i | select(.[$i] | blank | not) | $i) // -1) as $last
             | .[0:$last + 1];
-        # The fence a text leaves open, as {indent, char, length}, or null. Backticks with a backtick
-        # after them on their line are inline code, not a fence.
-        def open_fence:
-            reduce (splits("\n") | capture("^(?<indent> {0,3})(?<fence>`{3,}|~{3,})(?<rest>.*)$")
-                    | select(.fence[0:1] == "~" or (.rest | contains("`") | not))) as $m (null;
-                if . == null then {indent: $m.indent, char: $m.fence[0:1], length: ($m.fence | length)}
-                elif $m.fence[0:1] == .char and ($m.fence | length) >= .length and ($m.rest | test("^\\s*$"))
-                then null
-                else . end);
         .release
         | (.tag_name | if type == "string" then . else error("no tag") end) as $tag
         | ($tag | ltrimstr("v")) as $version
         | ((.body // "")
             | explode | map(select(. != 13)) | rtrim
-            | if length > $limit then
-                  (.[0:$limit] | rtrim | implode + "…") as $cut
-                  | ($cut | open_fence) as $fence
-                  | $cut + (if $fence then "\n" + $fence.indent + ($fence.char * $fence.length) else "" end)
-              else implode end
+            | if length > $limit then .[0:$limit] | rtrim | implode + "…" else implode end
             | gsub("@(?<word>all|channel|here)"; "@\u200b\(.word)"; "i")) as $notes
         | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
            message: ("**\($package) \($version)**"
             + (if $version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-") then " (pre-release)" else "" end)
             + " released"
-            + (if $notes == "" then "" else "\n" + $notes end)
-            + "\n\n[npm](https://www.npmjs.com/package/\($package)/v/\($version))"
-            + " · [Release notes](https://github.com/\($repo)/releases/tag/\($tag))")}'
+            + "\n[npm](https://www.npmjs.com/package/\($package)/v/\($version))"
+            + " · [Release notes](https://github.com/\($repo)/releases/tag/\($tag))"
+            + (if $notes == "" then "" else "\n\n" + $notes end))}'
 }
 
 if [ -n "$dry_run" ]; then
