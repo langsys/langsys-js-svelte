@@ -1,0 +1,554 @@
+/**
+ * _dev_/announce-release.sh, the Langsys Logs post publish.yml makes after `npm publish` (spec REL-1):
+ * run as the workflow runs it, from a release event file, against a stand-in for Mattermost's API that
+ * accepts only the post the rule describes, with stand-ins for `npm` and `gh` and a recorder in front
+ * of `curl` on the PATH; and the two workflows' wiring of it. `node --test
+ * _dev_/announce-release.test.mjs` (CI's check job, on Linux); needs bash, jq, curl and npm, no
+ * network.
+ *
+ * The step runs only in a real release, where a failed post is a warning nobody is waiting for, so
+ * these cases stand in for that run: the message Mattermost receives, notes no character of which can
+ * break the payload or the shell or notify the channel, the cut at 3,000 code points, a release body
+ * larger than Linux lets one variable or argument be and bodies a regular expression would take
+ * seconds over, the pre-release mark, the bounded wait for npm, a release never failed by the post,
+ * no secret printed or on curl's command line, and the dry run.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = join(ROOT, '_dev_', 'announce-release.sh');
+const PACKAGE = 'langsys-js-svelte';
+const REPO = 'langsys/langsys-js-svelte';
+const TOKEN = 'b0t-t0ken-that-must-never-be-printed';
+const CHANNEL = 'chan9z8y7x6w5v4u3t2s1r0q';
+const NOTES = "Requires `langsys-js-typescript` 0.7.4.\n\n### What's new\n\n- **Server messages move.**\n";
+// GitHub's largest release body, 125,000 characters: 250,000 bytes, over the 128 KiB Linux, CI's runner,
+// allows one environment variable or one argument, so notes passed through either fail there.
+const LARGE = 'ü'.repeat(125_000);
+const ZWSP = '\u200b';
+const SECRET_NAMES = ['MATTERMOST_BASE_URL', 'MATTERMOST_BOT_TOKEN', 'MATTERMOST_BOT_CHANNEL_ID'];
+
+/**
+ * Mattermost: 201 only to POST /api/v4/posts with the bot's bearer token, a JSON content type and a
+ * body of exactly channel_id and message, else 400; `forced` overrides the answer. It keeps every
+ * request, and how often npm had been asked for the version by then.
+ */
+let server;
+let baseUrl;
+let forced = null;
+const received = [];
+let npmLog;
+let curlLog;
+let work;
+let bin;
+let hang;
+let hangPort;
+
+const lines = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean);
+
+function accepted(req, body) {
+    if (req.method !== 'POST' || req.url !== '/api/v4/posts') return false;
+    if (req.headers.authorization !== `Bearer ${TOKEN}` || req.headers['content-type'] !== 'application/json') return false;
+    try {
+        const post = JSON.parse(body);
+        return Object.keys(post).sort().join() === 'channel_id,message' && post.channel_id === CHANNEL && typeof post.message === 'string';
+    } catch {
+        return false;
+    }
+}
+
+before(async () => {
+    server = createServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+            const ok = accepted(req, body);
+            received.push({ ok, url: req.url, body, npmBefore: lines(npmLog).length });
+            res.writeHead(forced ?? (ok ? 201 : 400), { 'Content-Type': 'application/json' }).end('{}');
+        });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${server.address().port}/api/v4`;
+
+    // A registry that accepts the connection and never answers.
+    hang = createTcpServer(() => {});
+    await new Promise((resolve) => hang.listen(0, '127.0.0.1', resolve));
+    hangPort = hang.address().port;
+
+    work = mkdtempSync(join(tmpdir(), 'announce-'));
+    bin = join(work, 'bin');
+    const real = (name) => execFileSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
+    // npm: each call logged; the real npm when REAL_NPM is set, else `npm view PKG@VERSION version …`
+    // lists VERSION once it has been asked FAKE_NPM_AFTER times ("never": not at all).
+    stub(
+        'npm',
+        `printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
+[ -n "$REAL_NPM" ] && exec "${real('npm')}" "$@"
+[ "$1" = view ] || exit 1
+n=$(wc -l < "$FAKE_NPM_LOG")
+if [ "$FAKE_NPM_AFTER" != never ] && [ "$n" -gt "$FAKE_NPM_AFTER" ]; then echo "\${2##*@}"; exit 0; fi
+echo "npm error 404" >&2; exit 1`
+    );
+    // gh: releases of ${REPO} in the REST shape. The latest is v4.1.0; v5.0.0's body is GitHub's
+    // largest; v4.3.0's notes hold workflow commands; v4.0.9 is a tag with no release.
+    const release = (tag, body) => ({
+        tag_name: tag,
+        body,
+        prerelease: false,
+        html_url: `https://github.com/${REPO}/releases/tag/${tag}`,
+    });
+    const releases = {
+        latest: release('v4.1.0', 'Category moves.\n'),
+        'tags/v4.1.0': release('v4.1.0', 'Category moves.\n'),
+        'tags/v5.0.0': release('v5.0.0', LARGE),
+        'tags/v4.3.0': release('v4.3.0', '::error::x\n::add-mask::y'),
+    };
+    for (const [path, value] of Object.entries(releases)) {
+        writeFileSync(join(work, `${path.replace('/', '-')}.json`), JSON.stringify(value));
+    }
+    stub(
+        'gh',
+        `printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+case "$*" in
+    "repo view --json nameWithOwner --jq .nameWithOwner") echo "${REPO}" ;;
+    "api repos/${REPO}/releases/latest") cat "${join(work, 'latest.json')}" ;;
+    "api repos/${REPO}/releases/tags/"*)
+        file="${work}/tags-\${2##*/}.json"
+        [ -f "$file" ] && cat "$file" || { echo "HTTP 404" >&2; exit 1; } ;;
+    "api repos/${REPO}/git/ref/tags/v4.0.9") echo '{"ref":"refs/tags/v4.0.9"}' ;;
+    *) echo "HTTP 404" >&2; exit 1 ;;
+esac`
+    );
+    // curl: the real one, its command line recorded.
+    stub('curl', `printf '%s\\n' "$*" >> "$FAKE_CURL_LOG"\nexec "${real('curl')}" "$@"`);
+});
+
+after(() => {
+    server.close();
+    hang.close();
+    rmSync(work, { recursive: true });
+});
+
+function stub(name, body) {
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+}
+
+/** The release event publish.yml's run reads from $GITHUB_EVENT_PATH. */
+function event(release) {
+    const path = join(work, `event-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(
+        path,
+        JSON.stringify({
+            action: 'published',
+            release: {
+                tag_name: 'v4.2.0',
+                prerelease: false,
+                body: NOTES,
+                html_url: `https://github.com/${REPO}/releases/tag/v4.2.0`,
+                ...release,
+            },
+        })
+    );
+    return path;
+}
+
+/** Runs the script as the workflow step does: PATH, the step's env, and the runner's own variables. */
+function run(env, args = []) {
+    const id = Math.random().toString(36).slice(2);
+    npmLog = join(work, `npm-${id}.log`);
+    curlLog = join(work, `curl-${id}.log`);
+    const ghLog = join(work, `gh-${id}.log`);
+    for (const log of [npmLog, curlLog, ghLog]) writeFileSync(log, '');
+    const full = {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: process.env.HOME,
+        GITHUB_REPOSITORY: REPO,
+        NPM_WAIT_SECONDS: '5',
+        NPM_POLL_SECONDS: '0.1',
+        FAKE_NPM_AFTER: '0',
+        FAKE_NPM_LOG: npmLog,
+        FAKE_CURL_LOG: curlLog,
+        FAKE_GH_LOG: ghLog,
+        ...env,
+    };
+    for (const key of Object.keys(full)) if (full[key] === undefined) delete full[key];
+    return new Promise((resolve) => {
+        const started = Date.now();
+        execFile('bash', [SCRIPT, ...args], { cwd: ROOT, env: full, maxBuffer: 1 << 24 }, (error, stdout, stderr) =>
+            resolve({
+                code: error ? error.code : 0,
+                stdout,
+                stderr,
+                ms: Date.now() - started,
+                npm: lines(npmLog),
+                curl: lines(curlLog),
+                gh: lines(ghLog),
+            })
+        );
+    });
+}
+
+const SECRETS = () => ({
+    MATTERMOST_BASE_URL: baseUrl,
+    MATTERMOST_BOT_TOKEN: TOKEN,
+    MATTERMOST_BOT_CHANNEL_ID: CHANNEL,
+});
+
+async function post(release, env = {}) {
+    received.length = 0;
+    const result = await run({ ...SECRETS(), GITHUB_EVENT_PATH: event(release), ...env });
+    return { ...result, posts: received.slice() };
+}
+
+/** The message of the one post, which the stand-in accepted, made without a warning. */
+function message(result) {
+    assert.equal(result.posts.length, 1, result.stdout);
+    assert.equal(result.posts[0].ok, true, result.posts[0].body);
+    assert.doesNotMatch(result.stdout, /::warning::/);
+    return JSON.parse(result.posts[0].body).message;
+}
+
+function expected(version, notes, { label = '', tag = `v${version}` } = {}) {
+    return (
+        `**${PACKAGE} ${version}**${label} released${notes ? `\n${notes}` : ''}\n\n` +
+        `[npm](https://www.npmjs.com/package/${PACKAGE}/v/${version}) · ` +
+        `[Release notes](https://github.com/${REPO}/releases/tag/${tag})`
+    );
+}
+
+/** Nothing the run printed, nor curl's command line, holds a secret's value or the host. */
+function keepsSecrets(result) {
+    const shown = `${result.stdout}${result.stderr}`;
+    for (const value of [TOKEN, CHANNEL, baseUrl, '127.0.0.1']) assert.equal(shown.includes(value), false, value);
+    assert.equal(result.curl.join('\n').includes(TOKEN), false, 'the token is on curl’s command line');
+}
+
+test('posts the release to Mattermost as the bot, once npm lists it', async () => {
+    const result = await post({});
+    assert.equal(result.code, 0);
+    assert.equal(message(result), expected('4.2.0', "Requires `langsys-js-typescript` 0.7.4.\n\n### What's new\n\n- **Server messages move.**"));
+    assert.equal(result.posts[0].url, '/api/v4/posts');
+    assert.equal(JSON.parse(result.posts[0].body).channel_id, CHANNEL);
+    assert.match(result.stdout, /^Posted langsys-js-svelte 4\.2\.0 to Langsys Logs\.$/m);
+    assert.deepEqual(result.npm, [
+        'view langsys-js-svelte@4.2.0 version --prefer-online --fetch-retries=0 --fetch-timeout=20000 --registry=https://registry.npmjs.org/',
+    ]);
+    keepsSecrets(result);
+});
+
+test('control: the stand-in refuses a post the rule does not describe', async () => {
+    const send = (init) => fetch(`${baseUrl}/posts`, init).then((res) => res.status);
+    const good = { channel_id: CHANNEL, message: 'x' };
+    const headers = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
+    assert.equal(await send({ method: 'POST', headers, body: JSON.stringify(good) }), 201);
+    assert.equal(await send({ method: 'POST', headers, body: JSON.stringify({ ...good, text: 'x' }) }), 400);
+    assert.equal(await send({ method: 'POST', headers: { ...headers, Authorization: 'Bearer no' }, body: JSON.stringify(good) }), 400);
+    assert.equal(await send({ method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body: JSON.stringify(good) }), 400);
+});
+
+test('the base URL may end in a slash', async () => {
+    assert.equal(message(await post({}, { MATTERMOST_BASE_URL: `${baseUrl}/` })), expected('4.2.0', NOTES.trimEnd()));
+});
+
+test('the version number alone decides the pre-release mark', async () => {
+    const beta = await post({ tag_name: 'v1.0.0-beta.1', body: 'Beta.' });
+    assert.equal(message(beta), expected('1.0.0-beta.1', 'Beta.', { label: ' (pre-release)' }));
+    // A maintenance release of an older line, which npm 11 publishes under another dist-tag, is not
+    // marked, and npm is asked only whether the version is listed.
+    const maintenance = await post({ tag_name: 'v0.6.8', body: 'Maintenance.' });
+    assert.equal(message(maintenance), expected('0.6.8', 'Maintenance.'));
+    assert.ok(maintenance.npm.every((call) => call.startsWith('view langsys-js-svelte@0.6.8 version ')));
+    const flagged = await post({ prerelease: true, body: 'Flagged.' });
+    assert.equal(message(flagged), expected('4.2.0', 'Flagged.'));
+    const build = await post({ tag_name: 'v4.2.0+build.5', body: 'Build.' });
+    assert.equal(message(build), expected('4.2.0+build.5', 'Build.'));
+});
+
+test('notes reach the channel as written, whatever characters they hold', async () => {
+    const marker = join(work, 'ran');
+    const notes = `"quoted" 'single' \`tick\` $(touch ${marker}) \${HOME} back\\slash %s %n {"text": "x"} ü 🎉`;
+    const result = await post({ body: `${notes}\r\nsecond\rline\r\n\r\n  \n` });
+    assert.equal(message(result), expected('4.2.0', `${notes}\nsecondline`));
+    assert.equal(existsSync(marker), false, 'the notes ran as a command');
+    // Control: the same notes pasted into JSON by hand do not parse.
+    assert.throws(() => JSON.parse(`{"message": "${notes}"}`));
+});
+
+test('@all, @channel and @here in any case cannot notify the channel; other @-words stay', async () => {
+    const result = await post({ body: '@channel @Here @ALL: @Channel: @allison @heresy @babel/core @sveltejs/kit' });
+    const z = `@${ZWSP}`;
+    assert.equal(message(result), expected('4.2.0', `${z}channel ${z}Here ${z}ALL: ${z}Channel: ${z}allison ${z}heresy @babel/core @sveltejs/kit`));
+});
+
+test('empty notes leave no line', async () => {
+    for (const body of ['', null, '\r\n\n  \n']) {
+        assert.equal(message(await post({ body })), expected('4.2.0', ''), JSON.stringify(body));
+    }
+});
+
+test('notes over 3,000 code points are cut at 3,000 with …', async () => {
+    const notes = 'ü🎉x'.repeat(1200); // 3,600 code points, 4,800 UTF-16 units, 8,400 bytes
+    const cut = [...notes].slice(0, 3000).join('') + '…';
+    assert.equal(message(await post({ body: notes })), expected('4.2.0', cut));
+    const exact = 'a'.repeat(3000);
+    assert.equal(message(await post({ body: exact })), expected('4.2.0', exact));
+    // A cut on whitespace does not leave the … on a line of its own.
+    const onSpace = 'a'.repeat(2998) + '\n\nbbbb';
+    assert.equal(message(await post({ body: onSpace })), expected('4.2.0', 'a'.repeat(2998) + '…'));
+});
+
+test('a cut inside a fence closes it after the …, with its own character and length', async () => {
+    const cases = [
+        ['Intro.\n\n```ts\n', '```'],
+        ['Intro.\n\n~~~~\n', '~~~~'],
+        // A shorter fence inside a longer one does not close it.
+        ['Intro.\n\n````md\n```\ninner\n```\n', '````'],
+    ];
+    for (const [head, close] of cases) {
+        const body = head + 'x'.repeat(3100) + `\n${close}\n`;
+        assert.equal(message(await post({ body })), expected('4.2.0', head + 'x'.repeat(3000 - head.length) + `…\n${close}`), head);
+    }
+    const closed = '```\ncode\n```\n' + 'y'.repeat(3100);
+    assert.equal(message(await post({ body: closed })), expected('4.2.0', closed.slice(0, 3000) + '…'));
+});
+
+test("a 125,000-character body, GitHub's largest, is posted", async () => {
+    const result = await post({ body: LARGE });
+    assert.equal(result.code, 0);
+    assert.equal(message(result), expected('4.2.0', 'ü'.repeat(3000) + '…'));
+});
+
+test('bodies a regular expression takes quadratic time over are cleaned in linear time', async () => {
+    // An end-anchored trim over 90,000 characters of whitespace-ended lines took 13 s in jq 1.7, and
+    // CR removal by regex over CRLF lines grows the same way; each takes well under a second here.
+    // The first 3,000 characters below are all whitespace, so the cut keeps nothing but the …
+    const spaced = await post({ body: '   \n'.repeat(22_500) + 'text' });
+    assert.equal(message(spaced), expected('4.2.0', '…'));
+    assert.ok(spaced.ms < 5000, `${spaced.ms} ms`);
+    const crlf = await post({ body: 'ab\r\n'.repeat(31_250) });
+    assert.equal(message(crlf), expected('4.2.0', 'ab\n'.repeat(1000).trimEnd() + '…'));
+    assert.ok(crlf.ms < 5000, `${crlf.ms} ms`);
+});
+
+test('waits for npm to list the version before posting', async () => {
+    const result = await post({}, { FAKE_NPM_AFTER: '2' });
+    assert.equal(result.npm.length, 3);
+    assert.equal(message(result), expected('4.2.0', NOTES.trimEnd()));
+    assert.equal(result.posts[0].npmBefore, 3, 'posted before npm listed the version');
+});
+
+test('posts with a warning when npm does not list the version in time', async () => {
+    const result = await post({}, { FAKE_NPM_AFTER: 'never', NPM_WAIT_SECONDS: '2' });
+    assert.equal(result.code, 0);
+    assert.equal(result.posts.length, 1);
+    assert.ok(result.npm.length > 1);
+    assert.match(result.stdout, /^::warning::npm did not list langsys-js-svelte@4\.2\.0 within 2 seconds of the publish; announcing it anyway$/m);
+});
+
+test('a registry that never answers ends each read at its timeout, and the step within its window', async () => {
+    const result = await post(
+        {},
+        {
+            REAL_NPM: '1',
+            NPM_REGISTRY: `http://127.0.0.1:${hangPort}/`,
+            NPM_FETCH_TIMEOUT_MS: '300',
+            NPM_WAIT_SECONDS: '2',
+        }
+    );
+    assert.equal(result.code, 0);
+    assert.equal(result.posts.length, 1);
+    assert.ok(result.npm.length >= 2, result.npm.join('\n'));
+    assert.match(result.stdout, /::warning::npm did not list .* announcing it anyway/);
+    assert.ok(result.ms < 15_000, `${result.ms} ms`);
+});
+
+test('Mattermost answering 500 warns, exits 0 and names no host or token', async () => {
+    forced = 500;
+    try {
+        const result = await post({});
+        assert.equal(result.posts.length, 1);
+        assert.equal(result.code, 0);
+        assert.match(result.stdout, /^::warning::The release could not be posted to Langsys Logs: Mattermost answered HTTP 500$/m);
+        keepsSecrets(result);
+    } finally {
+        forced = null;
+    }
+});
+
+test("nothing listening warns, exits 0, and curl's own messages are silenced", async () => {
+    const closed = createServer();
+    await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${closed.address().port}/api/v4`;
+    await new Promise((resolve) => closed.close(resolve));
+    const result = await post({}, { MATTERMOST_BASE_URL: url });
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /::warning::.*HTTP 000/);
+    assert.equal(result.stderr, '');
+    keepsSecrets(result);
+});
+
+test('without all three secrets it warns, naming the missing ones, posts nothing and exits 0', async () => {
+    for (const name of SECRET_NAMES) {
+        const result = await post({}, { [name]: '' });
+        assert.equal(result.code, 0);
+        assert.equal(result.posts.length, 0);
+        assert.match(result.stdout, new RegExp(`^::warning::.*Mattermost secrets are not all available to this run; missing: ${name}$`, 'm'));
+    }
+    const none = await post({}, { MATTERMOST_BASE_URL: undefined, MATTERMOST_BOT_TOKEN: undefined, MATTERMOST_BOT_CHANNEL_ID: undefined });
+    assert.match(none.stdout, /missing: MATTERMOST_BASE_URL, MATTERMOST_BOT_TOKEN, MATTERMOST_BOT_CHANNEL_ID$/m);
+    assert.equal(none.posts.length, 0);
+    // A real run is handed the values: HAS_<NAME> stands in for none of them.
+    const flags = await post({}, { MATTERMOST_BOT_TOKEN: undefined, HAS_MATTERMOST_BOT_TOKEN: 'true' });
+    assert.equal(flags.posts.length, 0);
+});
+
+test('without a release event it warns, posts nothing and exits 0', async () => {
+    const result = await post({}, { GITHUB_EVENT_PATH: undefined });
+    assert.equal(result.code, 0);
+    assert.equal(result.posts.length, 0);
+    assert.match(result.stdout, /::warning::.*no release event/);
+});
+
+/** The dry run's stdout: the secrets line, then the post between ::stop-commands::TOKEN and ::TOKEN::. */
+function dry(stdout) {
+    const out = stdout.split('\n');
+    const start = out.findIndex((line) => line.startsWith('::stop-commands::'));
+    assert.ok(start > 0, stdout);
+    const token = out[start].slice('::stop-commands::'.length);
+    assert.match(token, /^[0-9a-f]{32}$/);
+    const end = out.indexOf(`::${token}::`);
+    assert.ok(end > start, stdout);
+    assert.equal(out.slice(end + 1).join(''), '');
+    return { secrets: out.slice(0, start).join('\n'), token, post: JSON.parse(out.slice(start + 1, end).join('\n')) };
+}
+
+const FLAGS = Object.fromEntries(SECRET_NAMES.map((name) => [`HAS_${name}`, 'true']));
+
+test('--dry-run prints the post of a tag or the latest release, read as the event, and posts nothing', async () => {
+    received.length = 0;
+    const tagged = await run(FLAGS, ['--dry-run', 'v4.1.0']);
+    assert.equal(tagged.code, 0);
+    const shown = dry(tagged.stdout);
+    assert.equal(shown.secrets, 'The Mattermost secrets are available to this run.');
+    assert.deepEqual(shown.post, {
+        channel_id: '<MATTERMOST_BOT_CHANNEL_ID>',
+        message: expected('4.1.0', 'Category moves.'),
+    });
+    assert.deepEqual(tagged.gh, [`api repos/${REPO}/releases/tags/v4.1.0`]);
+    assert.deepEqual(tagged.curl, []);
+    assert.deepEqual(tagged.npm, []);
+
+    const latest = await run({ HAS_MATTERMOST_BOT_TOKEN: 'true', HAS_MATTERMOST_BASE_URL: 'false' }, ['--dry-run']);
+    assert.equal(latest.code, 0);
+    const again = dry(latest.stdout);
+    assert.equal(again.secrets, 'The Mattermost secrets are not all available to this run; missing: MATTERMOST_BASE_URL, MATTERMOST_BOT_CHANNEL_ID.');
+    assert.equal(again.post.message, expected('4.1.0', 'Category moves.'));
+    assert.deepEqual(latest.gh, [`api repos/${REPO}/releases/latest`]);
+    assert.notEqual(again.token, shown.token);
+
+    // Outside Actions the repository comes from gh.
+    const local = await run({ GITHUB_REPOSITORY: undefined }, ['--dry-run', 'v4.1.0']);
+    assert.equal(dry(local.stdout).post.message, expected('4.1.0', 'Category moves.'));
+
+    const large = await run({}, ['--dry-run', 'v5.0.0']);
+    assert.equal(large.code, 0);
+    assert.equal(dry(large.stdout).post.message, expected('5.0.0', 'ü'.repeat(3000) + '…'));
+
+    // A tag with no release reads as one with empty notes; a tag that does not exist fails the dry run.
+    const bare = await run({}, ['--dry-run', 'v4.0.9']);
+    assert.equal(dry(bare.stdout).post.message, expected('4.0.9', ''));
+    const none = await run({}, ['--dry-run', 'v9.9.9']);
+    assert.notEqual(none.code, 0);
+    assert.equal(received.length, 0);
+});
+
+test('--dry-run of notes holding workflow commands prints them inside the stop markers', async () => {
+    const result = await run({}, ['--dry-run', 'v4.3.0']);
+    assert.equal(result.code, 0);
+    assert.equal(dry(result.stdout).post.message, expected('4.3.0', '::error::x\n::add-mask::y'));
+});
+
+/**
+ * The workflows, read as text by indentation (Prettier keeps them at four spaces): a job is a line
+ * `    name:` and what follows it, a step a line `            - ` and what follows it.
+ */
+function jobs(file) {
+    const text = readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8').split('\n');
+    const found = {};
+    let name;
+    for (const line of text.slice(text.indexOf('jobs:') + 1)) {
+        const job = /^ {4}([\w-]+):\s*$/.exec(line);
+        if (job) name = job[1];
+        if (name) (found[name] ??= []).push(line);
+    }
+    return Object.fromEntries(
+        Object.entries(found).map(([job, body]) => {
+            const header = [];
+            const steps = [];
+            for (const line of body) {
+                if (/^ {12}- /.test(line)) steps.push([line]);
+                else if (steps.length) steps.at(-1).push(line);
+                else header.push(line);
+            }
+            return [job, { header: header.join('\n'), steps: steps.map((step) => step.join('\n')) }];
+        })
+    );
+}
+
+/** The announcing step is handed each secret under the name the script reads. */
+function handsValues(step) {
+    for (const name of SECRET_NAMES) {
+        assert.match(step, new RegExp(`^ +${name}: \\$\\{\\{ secrets\\.${name} \\}\\}$`, 'm'), name);
+    }
+}
+
+/** A dry run is handed only whether each secret is set, never a value. */
+function handsFlags(step) {
+    for (const name of SECRET_NAMES) {
+        assert.match(step, new RegExp(`^ +HAS_${name}: \\$\\{\\{ secrets\\.${name} != '' \\}\\}$`, 'm'), name);
+    }
+    assert.doesNotMatch(step, /secrets\.\w+ \}\}/);
+}
+
+test('publish.yml posts after the publish, only when it succeeded, and never fails the release by it', () => {
+    const { publish, 'announce-dry-run': dryRun } = jobs('publish.yml');
+    assert.match(publish.header, /^ {8}if: github\.event_name == 'release'$/m);
+    assert.match(publish.header, /^ {8}environment: npm-publish$/m);
+
+    const publishAt = publish.steps.findIndex((step) => /^ +- run: npm publish --provenance$/m.test(step));
+    const announceAt = publish.steps.findIndex((step) => /run: bash _dev_\/announce-release\.sh$/m.test(step));
+    assert.ok(publishAt >= 0 && announceAt === publishAt + 1 && announceAt === publish.steps.length - 1);
+    const announce = publish.steps[announceAt];
+    assert.match(announce, /^ +if: success\(\)$/m);
+    assert.match(announce, /^ +continue-on-error: true$/m);
+    // Longer than the five-minute window, with room for the last read, the post and their timeouts.
+    const minutes = Number(/^ +timeout-minutes: (\d+)$/m.exec(announce)?.[1]);
+    assert.ok(minutes * 60 > 300 + 20 + 10 + 30, `timeout-minutes: ${minutes}`);
+    handsValues(announce);
+    assert.doesNotMatch(announce, /github\.event\.release|NOTES|always\(\)|failure\(\)/);
+
+    assert.match(dryRun.header, /^ {8}if: github\.event_name == 'workflow_dispatch'$/m);
+    assert.doesNotMatch(dryRun.header, /environment:|id-token/);
+    assert.equal(dryRun.steps.join('\n').includes('npm publish'), false);
+    assert.match(dryRun.steps.at(-1), /run: bash _dev_\/announce-release\.sh --dry-run /);
+    handsFlags(dryRun.steps.at(-1));
+});
+
+test('ci.yml runs this test and the dry run on the latest release', () => {
+    const { steps } = jobs('ci.yml').check;
+    assert.ok(steps.some((step) => /run: node --test _dev_\/announce-release\.test\.mjs$/m.test(step)));
+    const dryRun = steps.find((step) => /run: bash _dev_\/announce-release\.sh --dry-run$/m.test(step));
+    assert.ok(dryRun);
+    assert.match(dryRun, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+    handsFlags(dryRun);
+});

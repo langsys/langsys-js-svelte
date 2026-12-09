@@ -32,6 +32,20 @@ jobs:
 
             - run: npm test -- --run
 
+            # The Langsys Logs post runs only in a release, where a failed one is a warning nobody is
+            # waiting for, so its script is tested here, and run as a dry run on the latest release:
+            # it prints the post that release makes, and says whether each Mattermost secret is set,
+            # which is all it is handed.
+            - run: node --test _dev_/announce-release.test.mjs
+
+            - name: Print the Langsys Logs post for the latest release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  HAS_MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}
+                  HAS_MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}
+                  HAS_MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID != '' }}
+              run: bash _dev_/announce-release.sh --dry-run
+
     changelog-coverage:
         runs-on: ubuntu-latest
         steps:

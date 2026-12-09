@@ -3,9 +3,16 @@ name: Publish to npm
 on:
     release:
         types: [published]
+    # A dry run of the Langsys Logs post: prints what the release of a tag posts, and publishes and posts nothing.
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: The released tag whose Langsys Logs post to print (vX.Y.Z); empty for the latest release
+                required: false
 
 jobs:
     publish:
+        if: github.event_name == 'release'
         runs-on: ubuntu-latest
         environment: npm-publish
         permissions:
@@ -36,3 +43,34 @@ jobs:
             - run: node _dev_/skill-gate.mjs
 
             - run: npm publish --provenance
+
+            # Every version on npm is posted to the Langsys Logs channel in Mattermost, as the langsys
+            # bot. The version is out by now, so a failed post warns and never fails the release. The
+            # script reads the release from the event file: its notes can be larger than one
+            # environment variable may be.
+            - name: Announce the release in Langsys Logs
+              if: success()
+              continue-on-error: true
+              timeout-minutes: 10
+              env:
+                  MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
+                  MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+                  MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID }}
+              run: bash _dev_/announce-release.sh
+
+    announce-dry-run:
+        if: github.event_name == 'workflow_dispatch'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v5
+
+            - name: Print the Langsys Logs post for ${{ inputs.tag || 'the latest release' }}
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  HAS_MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}
+                  HAS_MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}
+                  HAS_MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID != '' }}
+                  TAG: ${{ inputs.tag }}
+              run: bash _dev_/announce-release.sh --dry-run ${TAG:+"$TAG"}
