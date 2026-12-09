@@ -30,7 +30,9 @@ It takes no arguments. It asks for the version, suggesting the next patch, and t
    you lack, and there is at least one unpushed commit.
 2. **Refuses before changing anything** a version that is not `x.y.z` or `x.y.z-tag`, one that
    exists as a tag, a version with no CHANGELOG section, and release notes over GitHub's 125,000
-   characters.
+   characters. The publish workflow names no dist-tag, so npm puts every version it publishes under
+   `latest`, and refuses a pre-release (`x.y.z-tag`) or a version below the current `latest` there:
+   such a version gets its tag and GitHub release, and its publish fails.
 3. **Bumps** `package.json` and the version in `skill/SKILL.md`'s frontmatter, stamps the date into
    the `## X.Y.Z - unreleased` heading, so it matches the publish, runs `npm install` (the lockfile)
    and `npm run build`, and refuses the release when `_dev_/skill-gate.mjs` finds the skill naming
@@ -60,13 +62,14 @@ the run (`$GITHUB_EVENT_PATH`), waits up to five minutes for
 `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …}`. The message:
 
 - `**langsys-js-svelte X.Y.Z** released`, or `**langsys-js-svelte X.Y.Z** (pre-release) released`
-  when the version has a semver pre-release part (`4.2.0-beta.1`). The number alone decides: a
-  maintenance release of an older line goes out under a dist-tag other than `latest`, since npm
-  refuses to tag a version lower than `latest` as `latest`, and every app on that line installs it;
-  GitHub's pre-release flag says nothing about what npm installs.
+  when the version has a semver pre-release part (`4.2.0-beta.1`). The number alone decides, never
+  GitHub's pre-release flag or an npm dist-tag: a maintenance release of an older line is no
+  pre-release, and every app on that line installs it.
 - The release's notes: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000
-  code points with `…`. A fence the cut leaves open is closed after the `…` with its own character
-  and length, or Mattermost would render the links as code. Every `@` followed by `all`, `channel`
+  code points with `…`. A fence the cut text leaves open, `…` included, is closed on the next line
+  with its own indentation, character and length, or Mattermost would render the links as code: a
+  closing fence with `…` after it closes nothing, and one at the margin would end the list item an
+  indented fence is in and open a block of its own. Every `@` followed by `all`, `channel`
   or `here`, in any case and whatever follows (`@Channel:`, `@allison`), gets a zero-width space
   after it, so the post never notifies the whole channel; other `@` words, such as `@babel/core`,
   are left as written. Empty notes leave no line.
@@ -81,15 +84,18 @@ grow, and an end-anchored trim over a long body takes seconds.
 
 - **The bot** posts with three repository secrets: `MATTERMOST_BASE_URL` (the API root, ending in
   `/api/v4`), `MATTERMOST_BOT_TOKEN` and `MATTERMOST_BOT_CHANNEL_ID`, the values the Langsys API's
-  own config holds. The step reads them from its `env:`. The token reaches `curl` in a header file,
-  never on its command line; no secret is printed, and curl's own messages, which can name the host,
-  are discarded.
+  own config holds. The step reads them from its `env:`, and the script keeps them out of the
+  environment of every process it starts but `jq`, which is handed the channel. The token reaches
+  `curl` as a header and the URL as a config line, each read from a file, never on its command line;
+  no secret is printed, and curl's own messages, which can name the host, are discarded.
 - **A failed post never fails the release**, which is on npm by then. A missing secret, a refused
   post or an unreachable server is a `::warning::` on the run saying the release could not be
   posted, and the step is `continue-on-error`. Every npm read has a 20-second timeout and no
   retries, and the step's 10-minute limit is longer than the five-minute window, so the window ends
   the waiting: when npm has not listed the version by then, the step warns that it is announcing it
-  anyway, and posts. Re-running a run that posted posts again.
+  anyway, and posts. The post runs only after a publish that succeeded, so re-running a run whose
+  publish succeeded posts nothing: it stops at `npm publish`, which npm refuses for a version it
+  already has.
 - **The post as a release would make it, without posting:** the same script with `--dry-run`. It
   reads the release with `gh api repos/langsys/langsys-js-svelte/releases/tags/<tag>`, or
   `releases/latest` without a tag, into a file shaped like the release event (`{"release": …}`; a
@@ -97,15 +103,17 @@ grow, and an end-anchored trim over a long body takes seconds.
   `::stop-commands::` markers, so no line of the notes runs as a workflow command, with the channel
   shown as `<MATTERMOST_BOT_CHANNEL_ID>`. It is handed only whether each secret is set
   (`HAS_MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}`), says which are missing,
-  and posts nothing. CI's check job runs it on the latest release on every push and pull request.
+  and posts nothing. CI's check job runs it on the latest release on every push to `main` and every
+  pull request.
   Give it a tag to see another release's post. Locally that is
   `bash _dev_/announce-release.sh --dry-run vX.Y.Z`; from the Actions tab, the _Publish to npm_
   workflow run by hand (`gh workflow run publish.yml -f tag=vX.Y.Z`) runs only that dry run, and
   publishes nothing.
 - **The test**, `node --test _dev_/announce-release.test.mjs`, also in CI's check job, runs the
   script from release event files against a stand-in for Mattermost's API that accepts only the post
-  above, with stand-ins for `npm` (and the real npm against a registry that never answers) and `gh`,
-  and a recorder in front of `curl`. It reads both workflows' wiring too: the step after the
+  above, a stand-in for `npm` that answers only the read above (and the real npm against a registry
+  that never answers), one for `gh`, and recorders in front of `curl` and `jq` that note their command
+  line and which secrets their environment holds. It reads both workflows' wiring too: the step after the
   publish, only on its success, `continue-on-error`, its time limit, no release notes in its `env:`
   or `run:`, each secret under the name the script reads, and dry runs handed only whether each
   secret is set.
@@ -129,8 +137,8 @@ can differ by a minor version. Change the major in both workflows together.
 ## After the release
 
 - The Publish run: https://github.com/langsys/langsys-js-svelte/actions. The last step's warnings
-  say what happened to the post: "could not be posted" means Langsys Logs did not get it, and
-  "announcing it anyway" means it was posted before npm served the version.
+  say what happened to the post: "could not be posted" means Langsys Logs did not get it, and a
+  re-run will not send it; "announcing it anyway" means it was posted before npm served the version.
 - The published version: `npm view langsys-js-svelte@X.Y.Z version dist.integrity`, and its date,
   which the CHANGELOG heading carries: `npm view langsys-js-svelte time --json`.
 

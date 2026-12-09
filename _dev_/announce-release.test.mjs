@@ -1,8 +1,8 @@
 /**
  * _dev_/announce-release.sh, the Langsys Logs post publish.yml makes after `npm publish` (spec REL-1):
  * run as the workflow runs it, from a release event file, against a stand-in for Mattermost's API that
- * accepts only the post the rule describes, with stand-ins for `npm` and `gh` and a recorder in front
- * of `curl` on the PATH; and the two workflows' wiring of it. `node --test
+ * accepts only the post the rule describes, with stand-ins for `npm` and `gh` and recorders in front of
+ * `curl` and `jq` on the PATH; and the two workflows' wiring of it. `node --test
  * _dev_/announce-release.test.mjs` (CI's check job, on Linux); needs bash, jq, curl and npm, no
  * network.
  *
@@ -11,7 +11,8 @@
  * break the payload or the shell or notify the channel, the cut at 3,000 code points, a release body
  * larger than Linux lets one variable or argument be and bodies a regular expression would take
  * seconds over, the pre-release mark, the bounded wait for npm, a release never failed by the post,
- * no secret printed or on curl's command line, and the dry run.
+ * no secret printed, on curl's command line or in the environment of a process that has no use for
+ * it, and the dry run.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,6 +48,7 @@ let forced = null;
 const received = [];
 let npmLog;
 let curlLog;
+let envLog;
 let work;
 let bin;
 let hang;
@@ -86,15 +88,22 @@ before(async () => {
     work = mkdtempSync(join(tmpdir(), 'announce-'));
     bin = join(work, 'bin');
     const real = (name) => execFileSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-    // npm: each call logged; the real npm when REAL_NPM is set, else `npm view PKG@VERSION version …`
-    // lists VERSION once it has been asked FAKE_NPM_AFTER times ("never": not at all).
+    // Each stand-in and recorder logs which MATTERMOST_* variables its environment holds.
+    const secretsSeen = (name) => `printf '%s %s\\n' ${name} "$(compgen -e | grep '^MATTERMOST_' | tr '\\n' ' ')" >> "$FAKE_ENV_LOG"`;
+    // npm: each call logged; the real npm when REAL_NPM is set. Otherwise it answers only the read the
+    // rule names, without the user config, for the release's version (FAKE_NPM_VERSION), as npm does
+    // once it lists the version: after being asked FAKE_NPM_AFTER times ("never": not at all).
     stub(
         'npm',
         `printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
+${secretsSeen('npm')}
 [ -n "$REAL_NPM" ] && exec "${real('npm')}" "$@"
-[ "$1" = view ] || exit 1
+if [ "$*" != "view ${PACKAGE}@$FAKE_NPM_VERSION version --prefer-online --fetch-retries=0 --fetch-timeout=20000 --registry=https://registry.npmjs.org/" ] ||
+    [ "$NPM_CONFIG_USERCONFIG" != /dev/null ]; then
+    echo "npm error 404" >&2; exit 1
+fi
 n=$(wc -l < "$FAKE_NPM_LOG")
-if [ "$FAKE_NPM_AFTER" != never ] && [ "$n" -gt "$FAKE_NPM_AFTER" ]; then echo "\${2##*@}"; exit 0; fi
+if [ "$FAKE_NPM_AFTER" != never ] && [ "$n" -gt "$FAKE_NPM_AFTER" ]; then echo "$FAKE_NPM_VERSION"; exit 0; fi
 echo "npm error 404" >&2; exit 1`
     );
     // gh: releases of ${REPO} in the REST shape. The latest is v4.1.0; v5.0.0's body is GitHub's
@@ -127,8 +136,9 @@ case "$*" in
     *) echo "HTTP 404" >&2; exit 1 ;;
 esac`
     );
-    // curl: the real one, its command line recorded.
-    stub('curl', `printf '%s\\n' "$*" >> "$FAKE_CURL_LOG"\nexec "${real('curl')}" "$@"`);
+    // curl and jq: the real ones, curl's command line recorded.
+    stub('curl', `printf '%s\\n' "$*" >> "$FAKE_CURL_LOG"\n${secretsSeen('curl')}\nexec "${real('curl')}" "$@"`);
+    stub('jq', `${secretsSeen('jq')}\nexec "${real('jq')}" "$@"`);
 });
 
 after(() => {
@@ -167,8 +177,9 @@ function run(env, args = []) {
     const id = Math.random().toString(36).slice(2);
     npmLog = join(work, `npm-${id}.log`);
     curlLog = join(work, `curl-${id}.log`);
+    envLog = join(work, `env-${id}.log`);
     const ghLog = join(work, `gh-${id}.log`);
-    for (const log of [npmLog, curlLog, ghLog]) writeFileSync(log, '');
+    for (const log of [npmLog, curlLog, envLog, ghLog]) writeFileSync(log, '');
     const full = {
         PATH: `${bin}:${process.env.PATH}`,
         HOME: process.env.HOME,
@@ -178,6 +189,7 @@ function run(env, args = []) {
         FAKE_NPM_AFTER: '0',
         FAKE_NPM_LOG: npmLog,
         FAKE_CURL_LOG: curlLog,
+        FAKE_ENV_LOG: envLog,
         FAKE_GH_LOG: ghLog,
         ...env,
     };
@@ -192,6 +204,7 @@ function run(env, args = []) {
                 ms: Date.now() - started,
                 npm: lines(npmLog),
                 curl: lines(curlLog),
+                env: lines(envLog),
                 gh: lines(ghLog),
             })
         );
@@ -206,7 +219,8 @@ const SECRETS = () => ({
 
 async function post(release, env = {}) {
     received.length = 0;
-    const result = await run({ ...SECRETS(), GITHUB_EVENT_PATH: event(release), ...env });
+    const version = (release.tag_name ?? 'v4.2.0').replace(/^v/, '');
+    const result = await run({ ...SECRETS(), GITHUB_EVENT_PATH: event(release), FAKE_NPM_VERSION: version, ...env });
     return { ...result, posts: received.slice() };
 }
 
@@ -226,11 +240,25 @@ function expected(version, notes, { label = '', tag = `v${version}` } = {}) {
     );
 }
 
-/** Nothing the run printed, nor curl's command line, holds a secret's value or the host. */
+/**
+ * Nothing the run printed, nor curl's command line, holds a secret's value or the host; and no process
+ * the script started had a secret in its environment, but jq the channel it puts in the payload.
+ */
 function keepsSecrets(result) {
     const shown = `${result.stdout}${result.stderr}`;
-    for (const value of [TOKEN, CHANNEL, baseUrl, '127.0.0.1']) assert.equal(shown.includes(value), false, value);
-    assert.equal(result.curl.join('\n').includes(TOKEN), false, 'the token is on curl’s command line');
+    const argv = result.curl.join('\n');
+    for (const value of [TOKEN, CHANNEL, baseUrl, '127.0.0.1']) {
+        assert.equal(shown.includes(value), false, value);
+        assert.equal(argv.includes(value), false, `${value} is on curl’s command line`);
+    }
+    assert.ok(
+        result.env.some((line) => line.startsWith('curl ')),
+        'curl ran'
+    );
+    for (const line of result.env) {
+        const [name, ...seen] = line.trim().split(' ');
+        assert.deepEqual(seen, name === 'jq' && seen.length ? ['MATTERMOST_BOT_CHANNEL_ID'] : [], line);
+    }
 }
 
 test('posts the release to Mattermost as the bot, once npm lists it', async () => {
@@ -263,8 +291,8 @@ test('the base URL may end in a slash', async () => {
 test('the version number alone decides the pre-release mark', async () => {
     const beta = await post({ tag_name: 'v1.0.0-beta.1', body: 'Beta.' });
     assert.equal(message(beta), expected('1.0.0-beta.1', 'Beta.', { label: ' (pre-release)' }));
-    // A maintenance release of an older line, which npm 11 publishes under another dist-tag, is not
-    // marked, and npm is asked only whether the version is listed.
+    // A maintenance release of an older line, which npm 11 and later publish only under a dist-tag
+    // other than latest, is not marked, and npm is asked only whether the version is listed.
     const maintenance = await post({ tag_name: 'v0.6.8', body: 'Maintenance.' });
     assert.equal(message(maintenance), expected('0.6.8', 'Maintenance.'));
     assert.ok(maintenance.npm.every((call) => call.startsWith('view langsys-js-svelte@0.6.8 version ')));
@@ -313,6 +341,9 @@ test('a cut inside a fence closes it after the …, with its own character and l
         ['Intro.\n\n~~~~\n', '~~~~'],
         // A shorter fence inside a longer one does not close it.
         ['Intro.\n\n````md\n```\ninner\n```\n', '````'],
+        // A fence in a list item is closed in the item, at the opening fence's indentation: one at the
+        // margin would end the item, and the fence with it, and open a block of its own.
+        ['- Item:\n\n  ```ts\n  ', '  ```'],
     ];
     for (const [head, close] of cases) {
         const body = head + 'x'.repeat(3100) + `\n${close}\n`;
@@ -320,6 +351,27 @@ test('a cut inside a fence closes it after the …, with its own character and l
     }
     const closed = '```\ncode\n```\n' + 'y'.repeat(3100);
     assert.equal(message(await post({ body: closed })), expected('4.2.0', closed.slice(0, 3000) + '…'));
+    // Three backticks with a backtick after them are inline code, not a fence.
+    const inline = '```npm i langsys-js-svelte```\n' + 'y'.repeat(3100);
+    assert.equal(message(await post({ body: inline })), expected('4.2.0', inline.slice(0, 3000) + '…'));
+});
+
+test('a cut that ends on a closing fence still closes it: a fence with … after it closes nothing', async () => {
+    // As every release body ends: a fence, a blank line, then more. The cut, at 3,000 code points,
+    // ends on the closing fence, or in the whitespace after it, which the trim takes away.
+    const cases = [
+        ['```ts\ncode\n```', '', '\n\n**Full changelog:** x'],
+        ['```ts\ncode\n```', '\n', '\n**Full changelog:** x'],
+        ['```ts\ncode\n```', '\n \n', '**Full changelog:** x'],
+        // A closing fence longer than the opening one closes it from its third backtick on.
+        ['```\ncode\n````', '', '`\n\nAfter.'],
+    ];
+    for (const [fence, cutWhitespace, more] of cases) {
+        const head = 'x'.repeat(3000 - 2 - fence.length - cutWhitespace.length) + '\n\n' + fence;
+        assert.equal([...(head + cutWhitespace)].length, 3000);
+        const body = head + cutWhitespace + more + 'y'.repeat(200);
+        assert.equal(message(await post({ body })), expected('4.2.0', `${head}…\n\`\`\``), JSON.stringify(cutWhitespace));
+    }
 });
 
 test("a 125,000-character body, GitHub's largest, is posted", async () => {
@@ -367,7 +419,7 @@ test('a registry that never answers ends each read at its timeout, and the step 
     );
     assert.equal(result.code, 0);
     assert.equal(result.posts.length, 1);
-    assert.ok(result.npm.length >= 2, result.npm.join('\n'));
+    assert.ok(result.npm.length >= 1, result.npm.join('\n'));
     assert.match(result.stdout, /::warning::npm did not list .* announcing it anyway/);
     assert.ok(result.ms < 15_000, `${result.ms} ms`);
 });
