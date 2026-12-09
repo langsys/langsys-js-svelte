@@ -25,11 +25,12 @@
 #   - on the next line, the npm page and https://github.com/<owner>/<repo>/releases/tag/<tag>;
 #   - a blank line, and the release notes, last: carriage returns dropped, trailing whitespace
 #     trimmed, cut at 3,000 code points with "…", and every @ followed by all, channel or here in any
-#     case given a zero-width space after it, so the post never notifies the whole channel. A code
-#     block or list the cut leaves open runs to the end of the post, below the links, and nothing is
-#     appended to close it: whether a cut leaves a block open depends on CommonMark's whole reading of
-#     list items, and a closing fence where none is open opens a block. Empty notes add nothing, and
-#     the post ends at the links.
+#     case given a zero-width space after it, so the post never notifies the whole channel; the @ or
+#     any of the word's letters may be an HTML character reference (&#64;channel, @&#99;hannel), which
+#     Mattermost decodes before it looks for mentions. A code block or list the cut leaves open runs
+#     to the end of the post, below the links, and nothing is appended to close it: whether a cut
+#     leaves a block open depends on CommonMark's whole reading of list items, and a closing fence
+#     where none is open opens a block. Empty notes add nothing, and the post ends at the links.
 # The notes go from a file into jq and never through the environment or an argument: a release body
 # can reach 125,000 characters, and Linux refuses one variable or one argument over 128 KiB. jq
 # cleans and cuts them as code points, trimming by scanning back from the end; regular expressions
@@ -37,20 +38,29 @@
 #
 # Outside a dry run nothing fails the step, as the release is on npm by the time it runs: a missing
 # secret or a refused post is a ::warning:: and the script exits 0. The token and the URL reach curl
-# in files, never on its command line; no process the script starts holds a secret in its environment
-# but jq, which is handed the channel; no secret is printed, and curl's own messages, which can name
-# the host, go nowhere. Every npm read has a 20 s timeout and no retries, and the wait for the version
-# ends after NPM_WAIT_SECONDS (300); NPM_POLL_SECONDS (10) spaces the reads. The test shortens both,
-# and points NPM_REGISTRY and NPM_FETCH_TIMEOUT_MS at a registry that never answers.
+# in files, never on its command line; no program the script runs is handed a secret in its
+# environment but jq, which is handed the channel; no secret is printed, and curl's own messages,
+# which can name the host, go nowhere. Every npm read has a 20 s timeout and no retries, and the wait
+# for the version ends after NPM_WAIT_SECONDS (300); NPM_POLL_SECONDS (10) spaces the reads; the post
+# has POST_TIMEOUT_SECONDS (30). The test shortens them, and points NPM_REGISTRY and
+# NPM_FETCH_TIMEOUT_MS, or the base URL, at a server that never answers.
 
 set -uo pipefail
 
 NOTES_LIMIT=3000
 SECRETS="MATTERMOST_BASE_URL MATTERMOST_BOT_TOKEN MATTERMOST_BOT_CHANNEL_ID"
 
-# The secrets stay this shell's own variables, out of the environment of every process it starts: only
-# jq, building the payload, is handed the channel.
+# The secrets stay this shell's own variables, out of the environment of every program it runs: only
+# jq, building the payload, is handed the channel. A value pasted with a newline or spaces around it is
+# read without them.
 export -n $SECRETS
+for name in $SECRETS; do
+    value=${!name:-}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    printf -v "$name" '%s' "$value"
+done
+unset value
 
 dry_run=
 if [ "${1:-}" = "--dry-run" ]; then
@@ -96,13 +106,21 @@ payload() {
         def blank: . == 32 or . == 9 or . == 10 or . == 11 or . == 12;
         def rtrim: (first(range(length - 1; -1; -1) as $i | select(.[$i] | blank | not) | $i) // -1) as $last
             | .[0:$last + 1];
+        # An @ followed by all, channel or here, matched without regard to case: the @ and every letter
+        # either as itself or as a character reference (&#64;, &#x40;, &commat;; &#99;), which
+        # Mattermost decodes before it looks for mentions.
+        def hex: [(. / 16 | floor), (. % 16)] | map("0123456789abcdef"[.:. + 1]) | add;
+        def letter: explode[0] as $c | [$c, $c - 32]
+            | "(?:\([$c] | implode)" + (map("|&#0*\(.);|&#x0*\(hex);") | add) + ")";
+        def mention: "(?<at>@|&#0*64;|&#x0*40;|&commat;)(?<word>"
+            + (["all", "channel", "here"] | map(split("") | map(letter) | add) | join("|")) + ")";
         .release
         | (.tag_name | if type == "string" then . else error("no tag") end) as $tag
         | ($tag | ltrimstr("v")) as $version
         | ((.body // "")
             | explode | map(select(. != 13)) | rtrim
             | if length > $limit then .[0:$limit] | rtrim | implode + "…" else implode end
-            | gsub("@(?<word>all|channel|here)"; "@\u200b\(.word)"; "i")) as $notes
+            | gsub(mention; "\(.at)\u200b\(.word)"; "i")) as $notes
         | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
            message: ("**\($package) \($version)**"
             + (if $version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-") then " (pre-release)" else "" end)
@@ -172,7 +190,7 @@ url=${MATTERMOST_BASE_URL%/}/posts
 url=${url//\\/\\\\}
 url=${url//\"/\\\"}
 status=$(printf '%s' "$body" |
-    curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+    curl -sS -o /dev/null -w '%{http_code}' --max-time "${POST_TIMEOUT_SECONDS:-30}" -X POST \
         -H 'Content-Type: application/json' \
         -H @<(printf 'Authorization: Bearer %s\n' "$MATTERMOST_BOT_TOKEN") \
         -K <(printf 'url = "%s"\n' "$url") \

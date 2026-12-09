@@ -75,8 +75,10 @@ the run (`$GITHUB_EVENT_PATH`), waits up to five minutes for
   line, lazy continuation lines, tabs), and a closing fence written where none is open opens a
   block instead. Every `@` followed by `all`, `channel` or `here`, in any case and whatever follows
   (`@Channel:`, `@allison`), gets a zero-width space after it, so the post never notifies the whole
-  channel; other `@` words, such as `@babel/core`, are left as written. Empty notes add nothing,
-  and the post ends at the links.
+  channel. Mattermost decodes HTML character references before it looks for mentions, so the `@`
+  and any of the word's letters count written as one too (`&#64;channel`, `&commat;here`,
+  `@&#99;hannel`). Other `@` words, such as `@babel/core`, are left as written. Empty notes add
+  nothing, and the post ends at the links.
 
 The notes go from a file into `jq`, never through an environment variable or an argument: a release
 body can reach 125,000 characters, and Linux allows one variable or one argument 128 KiB. `jq`
@@ -86,18 +88,19 @@ grow, and an end-anchored trim over a long body takes seconds.
 
 - **The bot** posts with three repository secrets: `MATTERMOST_BASE_URL` (the API root, ending in
   `/api/v4`), `MATTERMOST_BOT_TOKEN` and `MATTERMOST_BOT_CHANNEL_ID`, the values the Langsys API's
-  own config holds. The step reads them from its `env:`, and the script keeps them out of the
-  environment of every process it starts but `jq`, which is handed the channel. The token reaches
-  `curl` as a header and the URL as a config line, each read from a file, never on its command line;
-  no secret is printed, and curl's own messages, which can name the host, are discarded.
+  own config holds. The step reads them from its `env:`; the script drops any whitespace a paste
+  left around a value, and keeps them out of the environment of every program it runs but `jq`,
+  which is handed the channel. The token reaches `curl` as a header and the URL as a config line,
+  each read from a file, never on its command line; no secret is printed, and curl's own messages,
+  which can name the host, are discarded.
 - **A failed post never fails the release**, which is on npm by then. A missing secret, a refused
   post or an unreachable server is a `::warning::` on the run saying the release could not be
   posted, and the step is `continue-on-error`. Every npm read has a 20-second timeout and no
-  retries, and the step's 10-minute limit is longer than the five-minute window, so the window ends
-  the waiting: when npm has not listed the version by then, the step warns that it is announcing it
-  anyway, and posts. The post runs only after a publish that succeeded, so re-running a run whose
-  publish succeeded posts nothing: it stops at `npm publish`, which npm refuses for a version it
-  already has.
+  retries, the post a 30-second one, and the step's 10-minute limit is longer than the five-minute
+  window, so the window ends the waiting: when npm has not listed the version by then, the step
+  warns that it is announcing it anyway, and posts. The post runs only after a publish that
+  succeeded, so re-running a run whose publish succeeded posts nothing: it stops at `npm publish`,
+  which npm refuses for a version it already has.
 - **The post as a release would make it, without posting:** the same script with `--dry-run`. It
   reads the release with `gh api repos/langsys/langsys-js-svelte/releases/tags/<tag>`, or
   `releases/latest` without a tag, into a file shaped like the release event (`{"release": …}`; a
@@ -113,17 +116,18 @@ grow, and an end-anchored trim over a long body takes seconds.
   publishes nothing.
 - **The test**, `node --test _dev_/announce-release.test.mjs`, also in CI's check job, runs the
   script from release event files against a stand-in for Mattermost's API that accepts only the post
-  above, a stand-in for `npm` that answers only the read above (and the real npm against a registry
-  that never answers), one for `gh`, and recorders in front of `curl` and `jq` that note their command
-  line and which secrets their environment holds. Posts cut inside a code block, a fence under a
-  list item or on its marker line, and a list item's paragraph are rendered with both of
-  Mattermost's renderers, which must show the links as links: its fork of marked on the web and
-  desktop, kept in `_dev_/vendor/mattermost-marked/` as the commit Mattermost's webapp pins (it is
-  not on npm; the test checks its hash), and `commonmark` for the mobile apps. It reads both
-  workflows' wiring too: the step after the
-  publish, only on its success, `continue-on-error`, its time limit, no release notes in its `env:`
-  or `run:`, each secret under the name the script reads, and dry runs handed only whether each
-  secret is set.
+  above, a stand-in for `npm` that answers only the read above (and the real npm, and the post,
+  against a server that never answers), one for `gh`, and recorders in front of `curl` and `jq` that
+  note their command line and which secrets their environment holds. A run still going after a
+  minute is killed and fails its test. Posts cut inside a code block, a fence under a list item or
+  on its marker line, and a list item's paragraph are rendered with both of Mattermost's renderers,
+  which must show the links as links: its fork of marked on the web and desktop, kept in
+  `_dev_/vendor/mattermost-marked/` as the commit Mattermost's webapp pins (it is not on npm; the
+  test checks its hash), and `commonmark` for the mobile apps. Each post's mentions are read as
+  Mattermost's server reads them, with character references decoded and neighbouring text joined,
+  and none may notify the channel. It reads both workflows' wiring too: the step after the publish,
+  only on its success, `continue-on-error`, its time limit, no release notes in its `env:` or `run:`,
+  each secret under the name the script reads, and dry runs handed only whether each secret is set.
 
 ## Trusted publishing
 

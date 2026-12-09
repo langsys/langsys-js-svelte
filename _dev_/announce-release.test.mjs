@@ -10,9 +10,10 @@
  * these cases stand in for that run: the message Mattermost receives, notes no character of which can
  * break the payload or the shell or notify the channel, the cut at 3,000 code points, a release body
  * larger than Linux lets one variable or argument be and bodies a regular expression would take
- * seconds over, the pre-release mark, the bounded wait for npm, a release never failed by the post,
- * no secret printed, on curl's command line or in the environment of a process that has no use for
- * it, and the dry run.
+ * seconds over, the pre-release mark, the bounded wait for npm and the bounded post, a release never
+ * failed by the post, secrets read without the whitespace a paste leaves around them, no secret
+ * printed, on curl's command line or in the environment of a program that has no use for it, and the
+ * dry run.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,6 +63,7 @@ let work;
 let bin;
 let hang;
 let hangPort;
+const hangSockets = new Set();
 
 const lines = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean);
 
@@ -89,8 +91,11 @@ before(async () => {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}/api/v4`;
 
-    // A registry that accepts the connection and never answers.
-    hang = createTcpServer(() => {});
+    // A registry, or a Mattermost, that accepts the connection and never answers.
+    hang = createTcpServer((socket) => {
+        hangSockets.add(socket);
+        socket.on('close', () => hangSockets.delete(socket));
+    });
     await new Promise((resolve) => hang.listen(0, '127.0.0.1', resolve));
     hangPort = hang.address().port;
 
@@ -152,6 +157,8 @@ esac`
 
 after(() => {
     server.close();
+    // A connection a killed run left open would keep this process alive.
+    for (const socket of hangSockets) socket.destroy();
     hang.close();
     rmSync(work, { recursive: true });
 });
@@ -181,7 +188,12 @@ function event(release) {
     return path;
 }
 
-/** Runs the script as the workflow step does: PATH, the step's env, and the runner's own variables. */
+/**
+ * Runs the script as the workflow step does: PATH, the step's env, and the runner's own variables. A
+ * run still going after RUN_LIMIT_MS is killed, and its code is 'killed', so a broken time bound
+ * fails its test rather than holding CI until the job's own limit.
+ */
+const RUN_LIMIT_MS = 60_000;
 function run(env, args = []) {
     const id = Math.random().toString(36).slice(2);
     npmLog = join(work, `npm-${id}.log`);
@@ -205,9 +217,10 @@ function run(env, args = []) {
     for (const key of Object.keys(full)) if (full[key] === undefined) delete full[key];
     return new Promise((resolve) => {
         const started = Date.now();
-        execFile('bash', [SCRIPT, ...args], { cwd: ROOT, env: full, maxBuffer: 1 << 24 }, (error, stdout, stderr) =>
+        const options = { cwd: ROOT, env: full, maxBuffer: 1 << 24, timeout: RUN_LIMIT_MS, killSignal: 'SIGKILL' };
+        execFile('bash', [SCRIPT, ...args], options, (error, stdout, stderr) =>
             resolve({
-                code: error ? error.code : 0,
+                code: error ? (error.killed ? 'killed' : error.code) : 0,
                 stdout,
                 stderr,
                 ms: Date.now() - started,
@@ -342,10 +355,58 @@ test('notes reach the channel as written, whatever characters they hold', async 
     assert.throws(() => JSON.parse(`{"message": "${notes}"}`));
 });
 
+/**
+ * The text Mattermost's server looks for mentions in (getExplicitMentions in
+ * server/channels/app/notification.go): the post parsed as Markdown, character references decoded,
+ * neighbouring text pieces joined, and a zero-width space ending a word; and whether it holds one
+ * that notifies the whole channel.
+ */
+function notifiesChannel(post) {
+    const walker = new commonmark.Parser().parse(post).walker();
+    const texts = [];
+    let joined = '';
+    for (let step = walker.next(); step; step = walker.next()) {
+        if (!step.entering) continue;
+        if (step.node.type === 'text') {
+            joined += step.node.literal;
+        } else if (joined) {
+            texts.push(joined);
+            joined = '';
+        }
+    }
+    texts.push(joined);
+    return texts.some((text) => /@(all|channel|here)/i.test(text));
+}
+
 test('@all, @channel and @here in any case cannot notify the channel; other @-words stay', async () => {
-    const result = await post({ body: '@channel @Here @ALL: @Channel: @allison @heresy @babel/core @sveltejs/kit' });
+    const notes = '@channel @Here @ALL: @Channel: @allison @heresy @babel/core @sveltejs/kit';
+    const sent = message(await post({ body: notes }));
     const z = `@${ZWSP}`;
-    assert.equal(message(result), expected('4.2.0', `${z}channel ${z}Here ${z}ALL: ${z}Channel: ${z}allison ${z}heresy @babel/core @sveltejs/kit`));
+    assert.equal(sent, expected('4.2.0', `${z}channel ${z}Here ${z}ALL: ${z}Channel: ${z}allison ${z}heresy @babel/core @sveltejs/kit`));
+    assert.equal(notifiesChannel(sent), false);
+    // Control: the notes as written notify it.
+    assert.equal(notifiesChannel(expected('4.2.0', notes)), true);
+});
+
+test('nor can they with the @ or a letter written as an HTML character reference', async () => {
+    const cases = [
+        ['&#64;channel', `&#64;${ZWSP}channel`],
+        ['&#x40;Here', `&#x40;${ZWSP}Here`],
+        ['&#X0040;ALL:', `&#X0040;${ZWSP}ALL:`],
+        ['&commat;all', `&commat;${ZWSP}all`],
+        ['@&#99;hannel', `@${ZWSP}&#99;hannel`],
+        ['@c&#X68;annel', `@${ZWSP}c&#X68;annel`],
+        ['&#0064;&#104;ere', `&#0064;${ZWSP}&#104;ere`],
+    ];
+    for (const [notes, guarded] of cases) {
+        const sent = message(await post({ body: notes }));
+        assert.equal(sent, expected('4.2.0', guarded), notes);
+        assert.equal(notifiesChannel(sent), false, notes);
+        // Control: the notes as written notify it.
+        assert.equal(notifiesChannel(expected('4.2.0', notes)), true, notes);
+    }
+    const other = '&#64;babel/core &amp;all &#64;channe';
+    assert.equal(message(await post({ body: other })), expected('4.2.0', other));
 });
 
 test('empty notes leave the post ending at the links', async () => {
@@ -402,15 +463,17 @@ test('the marked fork the post is rendered with is the one Mattermost pins, byte
     assert.match(readFileSync(join(ROOT, '_dev_', 'vendor', 'mattermost-marked', 'LICENSE'), 'utf8'), /^Copyright \(c\) 2011-2014, Christopher Jeffrey/);
 });
 
-test("a 125,000-character body, GitHub's largest, is posted", async () => {
+test("a 125,000-character body, GitHub's largest, is posted in seconds", async () => {
     const result = await post({ body: LARGE });
     assert.equal(result.code, 0);
     assert.equal(message(result), expected('4.2.0', 'ü'.repeat(3000) + '…'));
+    assert.ok(result.ms < 5000, `${result.ms} ms`);
 });
 
 test('bodies a regular expression takes quadratic time over are cleaned in linear time', async () => {
-    // An end-anchored trim over 90,000 characters of whitespace-ended lines took 13 s in jq 1.7, and
-    // CR removal by regex over CRLF lines grows the same way; each takes well under a second here.
+    // An end-anchored trim over 90,000 characters of whitespace-ended lines took 13 s in jq 1.7, CR
+    // removal by regex over CRLF lines grows the same way, and the mention check over 25,000 @all
+    // took 23 s; each takes well under a second here, as only the cut meets a regular expression.
     // The first 3,000 characters below are all whitespace, so the cut keeps nothing but the …
     const spaced = await post({ body: '   \n'.repeat(22_500) + 'text' });
     assert.equal(message(spaced), expected('4.2.0', '…'));
@@ -418,6 +481,9 @@ test('bodies a regular expression takes quadratic time over are cleaned in linea
     const crlf = await post({ body: 'ab\r\n'.repeat(31_250) });
     assert.equal(message(crlf), expected('4.2.0', 'ab\n'.repeat(1000).trimEnd() + '…'));
     assert.ok(crlf.ms < 5000, `${crlf.ms} ms`);
+    const mentions = await post({ body: '@all '.repeat(25_000) });
+    assert.equal(message(mentions), expected('4.2.0', `@${ZWSP}all `.repeat(600).trimEnd() + '…'));
+    assert.ok(mentions.ms < 5000, `${mentions.ms} ms`);
 });
 
 test('waits for npm to list the version before posting', async () => {
@@ -463,6 +529,28 @@ test('Mattermost answering 500 warns, exits 0 and names no host or token', async
     } finally {
         forced = null;
     }
+});
+
+test('a Mattermost that never answers ends the post at its timeout, with a warning', async () => {
+    const result = await post({}, { MATTERMOST_BASE_URL: `http://127.0.0.1:${hangPort}/api/v4`, POST_TIMEOUT_SECONDS: '1' });
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /^::warning::The release could not be posted to Langsys Logs: Mattermost answered HTTP 000$/m);
+    assert.ok(result.ms < 10_000, `${result.ms} ms`);
+    keepsSecrets(result);
+});
+
+test('secrets pasted with a newline or spaces around them are read without them', async () => {
+    const result = await post(
+        {},
+        {
+            MATTERMOST_BASE_URL: ` ${baseUrl}/\n`,
+            MATTERMOST_BOT_TOKEN: `${TOKEN}\r\n`,
+            MATTERMOST_BOT_CHANNEL_ID: `\t${CHANNEL}\n`,
+        }
+    );
+    assert.equal(result.code, 0);
+    assert.equal(message(result), expected('4.2.0', NOTES.trimEnd()));
+    keepsSecrets(result);
 });
 
 test("nothing listening warns, exits 0, and curl's own messages are silenced", async () => {
