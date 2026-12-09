@@ -1,9 +1,11 @@
 name: CI
 
+# A push to main runs this from publish.yml, before it releases the push, so a merge runs it once.
 on:
     push:
-        branches: [main]
+        branches-ignore: [main]
     pull_request:
+    workflow_call:
 
 jobs:
     check:
@@ -38,6 +40,13 @@ jobs:
             # which is all it is handed.
             - run: node --test _dev_/announce-release.test.mjs
 
+            # The release on every merge to main (publish.yml) works out its version and notes with
+            # _dev_/release.sh, tested here against git histories built in the test. It reads the
+            # repository's merge settings back where the token may see them.
+            - run: node --test _dev_/release.test.mjs
+              env:
+                  GH_TOKEN: ${{ github.token }}
+
             - name: Print the Langsys Logs post for the latest release
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -61,7 +70,9 @@ jobs:
               with:
                   node-version: 22
 
-            - run: node _dev_/changelog-coverage.mjs . --strict
+            # CHANGELOG.md holds the versions released by hand, up to 4.1.0; every later version's
+            # notes are its GitHub release, which publish.yml makes as it releases the version.
+            - run: node _dev_/changelog-coverage.mjs . --strict --through 4.1.0
 
     docs-api-coverage:
         runs-on: ubuntu-latest

@@ -1,70 +1,114 @@
 # Publishing langsys-js-svelte
 
-Releases are CI-driven through npm **trusted publishing** (OIDC): there is no npm token in the
-repo, in CI secrets or on a maintainer's machine. The release script prepares the version, the tag
-and the GitHub release; the GitHub release starts the workflow that publishes to npm.
+Every push to `main` is released, by `.github/workflows/publish.yml` once CI passes on it, with
+the version, tag and notes its markers give, as the Langsys API's deploys release (spec REL-2),
+and announced in the Langsys Logs channel in Mattermost (REL-1). A release is a merge: nothing is
+released from a maintainer's machine, and there is no npm token anywhere, since the workflow
+publishes through npm **trusted publishing** (OIDC).
 
-## Before a release
+## Releasing a change
 
-- You are on `main`, with the release's work merged and **not pushed**. The script amends the last
-  commit with the version bump, so it refuses when there is nothing unpushed.
-- `main` is up to date with `origin/main`. The script refuses when `origin/main` holds commits you
-  do not have: its push is a force-push with lease, and after its own fetch the lease would accept
-  overwriting them.
-- `CHANGELOG.md` has a `## X.Y.Z - unreleased` section for the version. Preview the release body
-  with `bash _dev_/publish.sh --notes X.Y.Z` (the version defaults to the unreleased section's).
-- The GitHub CLI is installed and authenticated (`gh auth status`; see `GITHUB_CLI_SETUP.md`).
+Merge a pull request into `main`. The markers go on the last line of its description, a line of
+nothing but markers (`[bump:minor] [deploy_summary]`), as on a langsys merge request; a marker
+written in a sentence is never read.
 
-## Running it
+| Marker                                         | The release                                                       |
+| ---------------------------------------------- | ----------------------------------------------------------------- |
+| `[version:X.Y.Z]`                              | exactly that version, which must be above the last                |
+| `[bump:none]`                                  | nothing: no publish, no tag, no GitHub release, no post           |
+| `[bump:major]`, `[bump:minor]`, `[bump:patch]` | that bump of the last version                                     |
+| none                                           | a patch                                                           |
+| `[deploy_summary]`                             | the description, without its marker lines, is the release's notes |
+| `[skip notification]`                          | no Langsys Logs post, unless `[notify]` is beside it              |
 
-```bash
-npm run release        # runs ./_dev_/publish.sh
-```
+The merge's markers decide; only when they hold no version marker do those of the commits since
+the last version's tag, with `[bump:none]` taken out of them, since only the merge withholds a
+release. Among the markers read, `[version:X.Y.Z]` comes first, then `[bump:none]`, then major,
+minor and patch. Every version is a plain `X.Y.Z`: a version marker the run does not know
+(`[version:2.0.0-beta.1]`, `[version:2.03.0]`, `[bump:minro]`) fails it, and so do two different
+`[version:X.Y.Z]` among the lines read; a `[version:X.Y.Z]` on the merge settles it, since the
+merge's lines are then the only ones read.
 
-It takes no arguments. It asks for the version, suggesting the next patch, and then
-`Ready to publish version X.Y.Z? (y/N)`.
+The last version is the highest `vX.Y.Z` tag in the repository; tags such as
+`v-last-svelte4-compat` are not versions. A release must be above it and above every version npm
+lists. Without `[deploy_summary]`, the notes are the subjects of the commits since the last
+version's tag, newest first, as a list of at most 15, without merge commits, subjects starting
+`Release v`, `[bump:` or `[version:`, or commits with `[skip changelog]` on a marker line.
 
-## What it does
+The repository merges only with merge commits, which carry the pull request's title and
+description; squash and rebase merging are off, so the commits a merge brings are the ones its dry
+run reads. Every pull request runs the _Release_ workflow's dry run, which prints the version and
+notes its merge would release, read from its description, so a wrong marker shows before the merge.
+A merge whose message holds `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or
+`[actions skip]` starts no workflow, so the next merge's run releases it.
 
-1. **Checks**: `gh` is installed and authenticated, the branch is `main`, `origin/main` has nothing
-   you lack, and there is at least one unpushed commit.
-2. **Refuses before changing anything** a version that is not `x.y.z` or `x.y.z-tag`, one that
-   exists as a tag, a version with no CHANGELOG section, and release notes over GitHub's 125,000
-   characters. The publish workflow names no dist-tag, so npm puts every version it publishes under
-   `latest`, and refuses a pre-release (`x.y.z-tag`) or a version below the current `latest` there:
-   such a version gets its tag and GitHub release, and its publish fails.
-3. **Bumps** `package.json` and the version in `skill/SKILL.md`'s frontmatter, stamps the date into
-   the `## X.Y.Z - unreleased` heading, so it matches the publish, runs `npm install` (the lockfile)
-   and `npm run build`, and refuses the release when `_dev_/skill-gate.mjs` finds the skill naming
-   something the build lacks.
-4. **Amends** the last commit with the bump (its message gains `[Version bumped to X.Y.Z]`), pushes
-   `main` with `--force-with-lease`, and creates and pushes the annotated tag `vX.Y.Z`.
-5. **Creates the GitHub release** `vX.Y.Z`. Its body is the version's CHANGELOG section, the
-   install line and the compare link from the previous version.
+To merge without releasing, put `[bump:none]` on it: the next release takes in every commit since
+the last tag, so repositories that ship together merge with `[bump:none]` until all are ready.
 
-If a step fails after the version changed, the script offers a rollback: `package.json`, the skill's
-version and the CHANGELOG heading restored, the commit from before the amend restored (and force-pushed back if
-it was pushed), and the tag deleted locally and on `origin`.
+## What a release run does
 
-The script does not publish to npm. The release's `published` event runs
-`.github/workflows/publish.yml` in the `npm-publish` environment: `npm ci`, `npm run check`,
-`npm test -- --run`, `npm run package`, `node _dev_/skill-gate.mjs`, then `npm publish --provenance`,
-then the post to Langsys Logs.
+1. **CI**, `ci.yml` called from the workflow, which runs on its own only for pull requests and
+   other branches, so a merge runs it once. Nothing else runs if it fails.
+2. **The version and notes**, `bash _dev_/release.sh plan`, which fails before anything is
+   published when the markers or the version are refused (above).
+3. **The build**: `npm ci`, the version stamped into `package.json` and `skill/SKILL.md`'s
+   frontmatter (`release.sh stamp`), `npm run package`, and `node _dev_/skill-gate.mjs`. The
+   version lives in its tag alone: on `main` both files say `0.0.0`, and the workflow commits
+   nothing, where a commit would race the next merge. No code reads the package's version.
+4. **The publish**, `release.sh publish`: `npm publish --provenance`, then the tag `vX.Y.Z` on the
+   merge and its GitHub release with the notes (`gh release create --target <commit>
+--notes-file <file>`), made with the workflow's own token. The tag comes after the publish, so a
+   publish that fails leaves the version free for the next run.
+5. **The post** to Langsys Logs, below.
+
+The release job runs one at a time: its runs wait in one queue (`concurrency: { group: release,
+queue: max }`, up to 100, in the order they started waiting), and a run in progress is never
+cancelled, so each merge is released by its own run, with its own markers, counting from the tag
+the run before it pushed. Pull requests' dry runs never join the queue. When a run comes after a
+later merge's release, so that the last version's tag sits on a commit that descends from its
+merge, that release holds the merge's changes: the run releases and posts nothing, and finishes
+green. A last version's tag on a commit the merge neither holds nor leads to fails the run.
+
+A merge that already carries its `vX.Y.Z` tag is released as that version whatever its markers say,
+without those checks, so its run can be re-run: the re-run publishes nothing npm already lists,
+makes the GitHub release only if the tag has none, and posts again unless the merge's markers
+silence the post. Every other merge whose version npm already lists fails before its publish: that
+version holds other code.
+
+A first release, in a repository with no version tag, is named with `[version:X.Y.Z]`; any other
+marker, or none, fails it, and `[bump:none]` merges without releasing. The push that adopts release
+on merge, whose `main` before it (the push event's `before`, which a re-run keeps) has no release
+script, is held to the same, whether it is a merge or a direct push of several commits, since
+`main` may hold changes past the last tag that a computed patch would hand to every app on the
+line.
+
+The release test, `node --test _dev_/release.test.mjs` in CI's check job, builds git histories and
+checks the version and notes each gives, each vector as the Langsys API's `deploy-server.sh` reads
+the same messages, with a control that a parser reading markers anywhere fails the vector of a
+marker in a sentence, against a stand-in npm that lists the versions each vector names; the stamp;
+the publish, the tag and the release against stand-ins for `npm` and `gh`, re-runs included; the
+pull request's dry run; whether a merge withholds its release, for the failure notice; and the
+workflow's wiring, including that no workflow hands a commit message, a description or release
+notes to a step through an expression.
+
+The repository's settings are checked by hand, once they are set, signed in as one of its admins:
+GitHub shows the merge settings to no one else.
+`CHECK_GITHUB_SETTINGS=1 node --test _dev_/release.test.mjs` reads back that merges are merge
+commits only, titled and written as the pull request (`PR_TITLE`, `PR_BODY`), with squash and
+rebase off, and that the `npm-publish` environment lets `main` deploy.
 
 ## The Langsys Logs post
 
 Every version on npm is posted to the Langsys Logs channel in Mattermost by the `langsys` bot, as
 the Langsys API posts its own notices and as every Langsys SDK's release is (spec REL-1). The step
-after `npm publish --provenance` runs `_dev_/announce-release.sh`, only when the publish succeeded,
-so a version that is not on npm is never posted. It reads the release from the event that started
-the run (`$GITHUB_EVENT_PATH`), waits up to five minutes for
-`npm view langsys-js-svelte@X.Y.Z version --prefer-online` to list the version, and sends
-`POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …}`. The message:
+after the publish runs `_dev_/announce-release.sh vX.Y.Z`, only when the publish, the tag and the
+GitHub release succeeded, so a version that is not on npm is never posted. It reads the release with
+`gh api repos/langsys/langsys-js-svelte/releases/tags/vX.Y.Z` into a file shaped like a release
+event (`{"release": …}`; a tag with no release reads as one with empty notes), waits up to five
+minutes for `npm view langsys-js-svelte@X.Y.Z version --prefer-online` to list the version, and
+sends `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …}`. The message:
 
-- `**langsys-js-svelte X.Y.Z** released`, or `**langsys-js-svelte X.Y.Z** (pre-release) released`
-  when the version has a semver pre-release part (`4.2.0-beta.1`). The number alone decides, never
-  GitHub's pre-release flag or an npm dist-tag: a maintenance release of an older line is no
-  pre-release, and every app on that line installs it.
+- `**langsys-js-svelte X.Y.Z** released`.
 - On the next line, the links to the version on npm and to
   `https://github.com/langsys/langsys-js-svelte/releases/tag/vX.Y.Z`.
 - A blank line, and the release's notes, last, as the Langsys API's deploy notice puts its changes
@@ -86,6 +130,15 @@ cleans and cuts them as code points, finding the trailing whitespace by scanning
 and only the 3,000-code-point cut meets a regular expression: jq's slow sharply as their matches
 grow, and an end-anchored trim over a long body takes seconds.
 
+A run that fails, from its CI to its GitHub release, is reported in the same channel by the
+workflow's `report-failure` job, which runs only when a job before it failed (`if: failure()`):
+`**langsys-js-svelte** release failed`, or `**langsys-js-svelte X.Y.Z** release failed` once the
+run had its version, and on the next line `[Run](https://github.com/langsys/langsys-js-svelte/actions/runs/<run id>)
+· failed in ci` (or `release`). It goes out whatever `[skip notification]` says, as the Langsys
+API's deploy reports every failure; a merge carrying `[bump:none]`, which releases nothing, and a
+pull request's dry run report none (`release.sh held` reads the merge's markers). It is the same
+script, `--failed <job> [vX.Y.Z]`, with the same handling of the secrets and the same warnings.
+
 - **The bot** posts with three repository secrets: `MATTERMOST_BASE_URL` (the API root, ending in
   `/api/v4`), `MATTERMOST_BOT_TOKEN` and `MATTERMOST_BOT_CHANNEL_ID`, the values the Langsys API's
   own config holds. The step reads them from its `env:`; the script drops any whitespace a paste
@@ -93,72 +146,76 @@ grow, and an end-anchored trim over a long body takes seconds.
   which is handed the channel. The token reaches `curl` as a header and the URL as a config line,
   each read from a file, never on its command line; no secret is printed, and curl's own messages,
   which can name the host, are discarded.
-- **A failed post never fails the release**, which is on npm by then. A missing secret, a refused
-  post or an unreachable server is a `::warning::` on the run saying the release could not be
-  posted, and the step is `continue-on-error`. Every npm read has a 20-second timeout and no
-  retries, the post a 30-second one, and the step's 10-minute limit is longer than the five-minute
-  window, so the window ends the waiting: when npm has not listed the version by then, the step
-  warns that it is announcing it anyway, and posts. The post runs only after a publish that
-  succeeded, so re-running a run whose publish succeeded posts nothing: it stops at `npm publish`,
-  which npm refuses for a version it already has.
+- **A failed post never fails the release**, which is on npm by then, nor a failed notice the run.
+  A missing secret, a refused post or an unreachable server is a `::warning::` on the run saying
+  the release could not be posted, or the failed release could not be reported, and both steps are
+  `continue-on-error`. Every npm read has a 20-second timeout and no retries, the post a 30-second
+  one, and the step's 10-minute limit is longer than the five-minute window, so the window ends the
+  waiting: when npm has not listed the version by then, the step warns that it is announcing it
+  anyway, and posts. Re-running a release's run posts it again.
 - **The post as a release would make it, without posting:** the same script with `--dry-run`. It
-  reads the release with `gh api repos/langsys/langsys-js-svelte/releases/tags/<tag>`, or
-  `releases/latest` without a tag, into a file shaped like the release event (`{"release": …}`; a
-  tag with no release reads as one with empty notes), and prints the post between
+  reads the release the same way, or `releases/latest` without a tag, and prints the post between
   `::stop-commands::` markers, so no line of the notes runs as a workflow command, with the channel
   shown as `<MATTERMOST_BOT_CHANNEL_ID>`. It is handed only whether each secret is set
   (`HAS_MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}`), says which are missing,
-  and posts nothing. CI's check job runs it on the latest release on every push to `main` and every
-  pull request.
-  Give it a tag to see another release's post. Locally that is
-  `bash _dev_/announce-release.sh --dry-run vX.Y.Z`; from the Actions tab, the _Publish to npm_
-  workflow run by hand (`gh workflow run publish.yml -f tag=vX.Y.Z`) runs only that dry run, and
-  publishes nothing.
+  and posts nothing. CI's check job runs it on the latest release on every pull request and every
+  push. Give it a tag to see another release's post, or `--failed <job>` for the failure notice.
+  Locally that is `bash _dev_/announce-release.sh --dry-run vX.Y.Z`; from the Actions tab, the
+  _Release_ workflow run by hand (`gh workflow run publish.yml -f tag=vX.Y.Z`) runs only that dry
+  run, and publishes nothing.
 - **The test**, `node --test _dev_/announce-release.test.mjs`, also in CI's check job, runs the
-  script from release event files against a stand-in for Mattermost's API that accepts only the post
-  above, a stand-in for `npm` that answers only the read above (and the real npm, and the post,
-  against a server that never answers), one for `gh`, and recorders in front of `curl` and `jq` that
-  note their command line and which secrets their environment holds. A run still going after a
-  minute is killed and fails its test. Posts cut inside a code block, a fence under a list item or
-  on its marker line, and a list item's paragraph are rendered with both of Mattermost's renderers,
-  which must show the links as links: its fork of marked on the web and desktop, kept in
+  script for releases a stand-in for `gh` serves, against a stand-in for Mattermost's API that
+  accepts only the post above, a stand-in for `npm` that answers only the read above (and the real
+  npm, and the post, against a server that never answers), and recorders in front of `curl` and
+  `jq` that note their command line and which secrets their environment holds. A run still going
+  after a minute is killed and fails its test. Posts cut inside a code block, a fence under a list
+  item or on its marker line, and a list item's paragraph are rendered with both of Mattermost's
+  renderers, which must show the links as links: its fork of marked on the web and desktop, kept in
   `_dev_/vendor/mattermost-marked/` as the commit Mattermost's webapp pins (it is not on npm; the
   test checks its hash), and `commonmark` for the mobile apps. Each post's mentions are read as
   Mattermost's server reads them, with character references decoded and neighbouring text joined,
-  and none may notify the channel. It reads both workflows' wiring too: the step after the publish,
-  only on its success, `continue-on-error`, its time limit, no release notes in its `env:` or `run:`,
-  each secret under the name the script reads, and dry runs handed only whether each secret is set.
+  and none may notify the channel. It covers the failure notice too, and reads both workflows'
+  wiring: the post right after the publish, only on its success, `continue-on-error`, its time
+  limit, no release notes in its `env:` or `run:`, each secret under the name the script reads, dry
+  runs handed only whether each secret is set, and the failure job only on a failure, never
+  silenced by `[skip notification]` and silent for a merge carrying `[bump:none]`.
 
 ## Trusted publishing
 
 Three settings must agree, or the workflow fails at the publish step:
 
-- the GitHub Environment `npm-publish`;
+- the GitHub Environment `npm-publish`, whose deployment rules let `main` deploy;
 - npm's trusted publisher for the package: environment `npm-publish`, workflow `publish.yml`;
 - `environment: npm-publish` in `.github/workflows/publish.yml`.
 
 Publishing through OIDC needs npm 11.5.1 or later, and Node 22 ships npm 10, so the workflow
 installs npm 12. `ci.yml` installs the same major, so a pull request's CI runs the npm that
 publishes: a change in npm's behaviour, such as the shape of `npm pack --json` the skill check
-reads, fails the pull request rather than the publish. CI checks a release before its tag only on a
-pull request, since the release script pushes `main` and the tag together and CI on that commit runs
-beside the publish. Each run installs the newest npm 12, so a pull request's CI and a later publish
-can differ by a minor version. Change the major in both workflows together.
+reads, fails the pull request rather than the publish. Each run installs the newest npm 12, so a
+pull request's CI and a later publish can differ by a minor version. Change the major in both
+workflows together.
 
 ## After the release
 
-- The Publish run: https://github.com/langsys/langsys-js-svelte/actions. The last step's warnings
-  say what happened to the post: "could not be posted" means Langsys Logs did not get it, and a
-  re-run will not send it; "announcing it anyway" means it was posted before npm served the version.
-- The published version: `npm view langsys-js-svelte@X.Y.Z version dist.integrity`, and its date,
-  which the CHANGELOG heading carries: `npm view langsys-js-svelte time --json`.
+- The _Release_ run: https://github.com/langsys/langsys-js-svelte/actions. The plan step names the
+  version and prints the notes. The post step's warnings say what happened to the post: "could not
+  be posted" means Langsys Logs did not get it, and a re-run sends it; "announcing it anyway" means
+  it was posted before npm served the version.
+- The release and its notes: https://github.com/langsys/langsys-js-svelte/releases.
+- The published version: `npm view langsys-js-svelte@X.Y.Z version dist.integrity`, and its date:
+  `npm view langsys-js-svelte time --json`.
 
-## When the publish fails
+## When a release fails
 
-The GitHub release and the tag stay, and no npm version exists for them. A re-run of the workflow
-publishes the tag's commit, so:
+Langsys Logs gets the failure notice, with a link to the run and the job that failed.
 
-- A cause outside the code, such as the trusted-publisher settings or a registry outage: fix it,
-  then re-run the failed job from the Actions tab.
-- A cause in the code: fix it on `main` and release the next version. The script refuses a
-  version whose tag exists.
+- **Before the publish** (CI, or markers or a version the plan refuses): nothing is released. Fix
+  it and merge again, or re-run the run for a cause outside the code.
+- **At the publish** (a registry outage, the trusted-publisher settings): there is no tag and no
+  GitHub release, and the version is free. For a cause outside the code, fix it and re-run the
+  failed run from the Actions tab; for a cause in the code, fix it and merge, and that run counts to
+  the same version.
+- **After the publish, before the tag**: npm has the version and git has no tag, so the next run
+  that counts to it fails before its publish. Push the tag on the first run's commit by hand
+  (`git tag vX.Y.Z <commit> && git push origin vX.Y.Z`), re-run that run, which makes the GitHub
+  release and posts it, then re-run the later merges' failed runs.

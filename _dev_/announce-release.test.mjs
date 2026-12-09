@@ -1,8 +1,8 @@
 /**
- * _dev_/announce-release.sh, the Langsys Logs post publish.yml makes after `npm publish` (spec REL-1):
- * run as the workflow runs it, from a release event file, against a stand-in for Mattermost's API that
- * accepts only the post the rule describes, with stand-ins for `npm` and `gh` and recorders in front of
- * `curl` and `jq` on the PATH; and the two workflows' wiring of it. `node --test
+ * _dev_/announce-release.sh, the Langsys Logs post publish.yml makes once a release is on npm (spec
+ * REL-1): run as the workflow runs it, for a tag whose release a stand-in for `gh` serves, against a
+ * stand-in for Mattermost's API that accepts only the post the rule describes, with a stand-in for
+ * `npm` and recorders in front of `curl` and `jq` on the PATH; and the two workflows' wiring of it. `node --test
  * _dev_/announce-release.test.mjs` (CI's check job, on Linux); needs bash, jq, curl and npm, no
  * network.
  *
@@ -10,8 +10,8 @@
  * these cases stand in for that run: the message Mattermost receives, notes no character of which can
  * break the payload or the shell or notify the channel, the cut at 3,000 code points, a release body
  * larger than Linux lets one variable or argument be and bodies a regular expression would take
- * seconds over, the pre-release mark, the bounded wait for npm and the bounded post, a release never
- * failed by the post, secrets read without the whitespace a paste leaves around them, no secret
+ * seconds over, the bounded wait for npm and the bounded post, the notice of a failed release, a
+ * release never failed by the post, secrets read without the whitespace a paste leaves around them, no secret
  * printed, on curl's command line or in the environment of a program that has no use for it, and the
  * dry run.
  */
@@ -140,6 +140,7 @@ echo "npm error 404" >&2; exit 1`
     stub(
         'gh',
         `printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+${secretsSeen('gh')}
 case "$*" in
     "repo view --json nameWithOwner --jq .nameWithOwner") echo "${REPO}" ;;
     "api repos/${REPO}/releases/latest") cat "${join(work, 'latest.json')}" ;;
@@ -169,23 +170,12 @@ function stub(name, body) {
     chmodSync(join(bin, name), 0o755);
 }
 
-/** The release event publish.yml's run reads from $GITHUB_EVENT_PATH. */
-function event(release) {
-    const path = join(work, `event-${Math.random().toString(36).slice(2)}.json`);
-    writeFileSync(
-        path,
-        JSON.stringify({
-            action: 'published',
-            release: {
-                tag_name: 'v4.2.0',
-                prerelease: false,
-                body: NOTES,
-                html_url: `https://github.com/${REPO}/releases/tag/v4.2.0`,
-                ...release,
-            },
-        })
-    );
-    return path;
+/** A release of ${REPO}, as the stand-in gh serves it in GitHub's REST shape. */
+function released(release) {
+    const value = { tag_name: 'v4.2.0', prerelease: false, body: NOTES, ...release };
+    value.html_url = `https://github.com/${REPO}/releases/tag/${value.tag_name}`;
+    writeFileSync(join(work, `tags-${value.tag_name}.json`), JSON.stringify(value));
+    return value.tag_name;
 }
 
 /**
@@ -239,10 +229,11 @@ const SECRETS = () => ({
     MATTERMOST_BOT_CHANNEL_ID: CHANNEL,
 });
 
-async function post(release, env = {}) {
+/** The step's run for a release made by this test, with the secrets publish.yml hands it. */
+async function post(release, env = {}, args) {
     received.length = 0;
-    const version = (release.tag_name ?? 'v4.2.0').replace(/^v/, '');
-    const result = await run({ ...SECRETS(), GITHUB_EVENT_PATH: event(release), FAKE_NPM_VERSION: version, ...env });
+    const tag = released(release);
+    const result = await run({ ...SECRETS(), FAKE_NPM_VERSION: tag.replace(/^v/, ''), ...env }, args ?? [tag]);
     return { ...result, posts: received.slice() };
 }
 
@@ -274,9 +265,9 @@ function linkedBy(post) {
 }
 
 /** The message: its first line, the links on the next, then a blank line and the notes, if any. */
-function expected(version, notes, { label = '', tag = `v${version}` } = {}) {
+function expected(version, notes, { tag = `v${version}` } = {}) {
     return (
-        `**${PACKAGE} ${version}**${label} released\n` +
+        `**${PACKAGE} ${version}** released\n` +
         `[npm](https://www.npmjs.com/package/${PACKAGE}/v/${version}) · ` +
         `[Release notes](https://github.com/${REPO}/releases/tag/${tag})` +
         (notes ? `\n\n${notes}` : '')
@@ -311,6 +302,7 @@ test('posts the release to Mattermost as the bot, once npm lists it', async () =
     assert.equal(result.posts[0].url, '/api/v4/posts');
     assert.equal(JSON.parse(result.posts[0].body).channel_id, CHANNEL);
     assert.match(result.stdout, /^Posted langsys-js-svelte 4\.2\.0 to Langsys Logs\.$/m);
+    assert.deepEqual(result.gh, [`api repos/${REPO}/releases/tags/v4.2.0`]);
     assert.deepEqual(result.npm, [
         'view langsys-js-svelte@4.2.0 version --prefer-online --fetch-retries=0 --fetch-timeout=20000 --registry=https://registry.npmjs.org/',
     ]);
@@ -331,18 +323,9 @@ test('the base URL may end in a slash', async () => {
     assert.equal(message(await post({}, { MATTERMOST_BASE_URL: `${baseUrl}/` })), expected('4.2.0', NOTES.trimEnd()));
 });
 
-test('the version number alone decides the pre-release mark', async () => {
-    const beta = await post({ tag_name: 'v1.0.0-beta.1', body: 'Beta.' });
-    assert.equal(message(beta), expected('1.0.0-beta.1', 'Beta.', { label: ' (pre-release)' }));
-    // A maintenance release of an older line, which npm 11 and later publish only under a dist-tag
-    // other than latest, is not marked, and npm is asked only whether the version is listed.
-    const maintenance = await post({ tag_name: 'v0.6.8', body: 'Maintenance.' });
-    assert.equal(message(maintenance), expected('0.6.8', 'Maintenance.'));
-    assert.ok(maintenance.npm.every((call) => call.startsWith('view langsys-js-svelte@0.6.8 version ')));
+test("the message is the version's, whatever GitHub's pre-release flag says", async () => {
     const flagged = await post({ prerelease: true, body: 'Flagged.' });
     assert.equal(message(flagged), expected('4.2.0', 'Flagged.'));
-    const build = await post({ tag_name: 'v4.2.0+build.5', body: 'Build.' });
-    assert.equal(message(build), expected('4.2.0+build.5', 'Build.'));
 });
 
 test('notes reach the channel as written, whatever characters they hold', async () => {
@@ -580,11 +563,60 @@ test('without all three secrets it warns, naming the missing ones, posts nothing
     assert.equal(flags.posts.length, 0);
 });
 
-test('without a release event it warns, posts nothing and exits 0', async () => {
-    const result = await post({}, { GITHUB_EVENT_PATH: undefined });
-    assert.equal(result.code, 0);
-    assert.equal(result.posts.length, 0);
-    assert.match(result.stdout, /::warning::.*no release event/);
+test('without a tag, or for a tag with no release and no tag behind it, it warns, posts nothing and exits 0', async () => {
+    const untagged = await post({}, {}, []);
+    assert.equal(untagged.code, 0);
+    assert.equal(untagged.posts.length, 0);
+    assert.match(untagged.stdout, /^::warning::The release could not be posted to Langsys Logs: no release tag was given$/m);
+    const unknown = await post({}, {}, ['v9.9.9']);
+    assert.equal(unknown.code, 0);
+    assert.equal(unknown.posts.length, 0);
+    assert.match(unknown.stdout, /^::warning::.*: no release v9\.9\.9 in langsys\/langsys-js-svelte$/m);
+});
+
+const RUN = { GITHUB_RUN_ID: '12345678' };
+const failure = (version, job) =>
+    `**${PACKAGE}${version ? ` ${version}` : ''}** release failed\n` + `[Run](https://github.com/${REPO}/actions/runs/12345678) · failed in ${job}`;
+
+/** The failure notice's run, as publish.yml's report-failure job makes it. */
+async function report(args, env = {}) {
+    received.length = 0;
+    const result = await run({ ...SECRETS(), ...RUN, ...env }, ['--failed', ...args]);
+    return { ...result, posts: received.slice() };
+}
+
+test("a failed release is reported with its version once known, its run's page and the job that failed", async () => {
+    const versioned = await report(['release', 'v4.2.0']);
+    assert.equal(versioned.code, 0);
+    assert.equal(message(versioned), failure('4.2.0', 'release'));
+    assert.match(versioned.stdout, /^Reported the failed release of langsys-js-svelte in Langsys Logs\.$/m);
+    // Nothing to read first: no release, and no version npm must list.
+    assert.deepEqual(versioned.gh, []);
+    assert.deepEqual(versioned.npm, []);
+    keepsSecrets(versioned);
+    const early = await report(['ci']);
+    assert.equal(message(early), failure('', 'ci'));
+});
+
+test('the failure notice warns and exits 0 when it cannot be posted, or has no run to link to', async () => {
+    forced = 500;
+    try {
+        const refused = await report(['release', 'v4.2.0']);
+        assert.equal(refused.code, 0);
+        assert.equal(refused.posts.length, 1);
+        assert.match(refused.stdout, /^::warning::The failed release could not be reported in Langsys Logs: Mattermost answered HTTP 500$/m);
+        keepsSecrets(refused);
+    } finally {
+        forced = null;
+    }
+    const secretless = await report(['release'], { MATTERMOST_BOT_TOKEN: undefined });
+    assert.equal(secretless.code, 0);
+    assert.equal(secretless.posts.length, 0);
+    assert.match(secretless.stdout, /^::warning::The failed release could not be reported in Langsys Logs: .*missing: MATTERMOST_BOT_TOKEN$/m);
+    const runless = await report(['release'], { GITHUB_RUN_ID: undefined });
+    assert.equal(runless.code, 0);
+    assert.equal(runless.posts.length, 0);
+    assert.match(runless.stdout, /^::warning::The failed release could not be reported in Langsys Logs: no run to link to$/m);
 });
 
 /** The dry run's stdout: the secrets line, then the post between ::stop-commands::TOKEN and ::TOKEN::. */
@@ -640,6 +672,17 @@ test('--dry-run prints the post of a tag or the latest release, read as the even
     assert.equal(received.length, 0);
 });
 
+test('--dry-run --failed prints the failure notice and posts nothing', async () => {
+    received.length = 0;
+    const result = await run({ ...FLAGS, ...RUN }, ['--dry-run', '--failed', 'release', 'v4.2.0']);
+    assert.equal(result.code, 0, result.stderr);
+    const shown = dry(result.stdout);
+    assert.deepEqual(shown.post, { channel_id: '<MATTERMOST_BOT_CHANNEL_ID>', message: failure('4.2.0', 'release') });
+    assert.equal(shown.secrets, 'The Mattermost secrets are available to this run.');
+    assert.equal(received.length, 0);
+    assert.deepEqual(result.gh, []);
+});
+
 test('--dry-run of notes holding workflow commands prints them inside the stop markers', async () => {
     const result = await run({}, ['--dry-run', 'v4.3.0']);
     assert.equal(result.code, 0);
@@ -689,15 +732,17 @@ function handsFlags(step) {
 }
 
 test('publish.yml posts after the publish, only when it succeeded, and never fails the release by it', () => {
-    const { publish, 'announce-dry-run': dryRun } = jobs('publish.yml');
-    assert.match(publish.header, /^ {8}if: github\.event_name == 'release'$/m);
-    assert.match(publish.header, /^ {8}environment: npm-publish$/m);
+    const { release, 'announce-dry-run': dryRun } = jobs('publish.yml');
+    assert.match(release.header, /^ {8}if: github\.event_name == 'push'$/m);
+    assert.match(release.header, /^ {8}environment: npm-publish$/m);
 
-    const publishAt = publish.steps.findIndex((step) => /^ +- run: npm publish --provenance$/m.test(step));
-    const announceAt = publish.steps.findIndex((step) => /run: bash _dev_\/announce-release\.sh$/m.test(step));
-    assert.ok(publishAt >= 0 && announceAt === publishAt + 1 && announceAt === publish.steps.length - 1);
-    const announce = publish.steps[announceAt];
-    assert.match(announce, /^ +if: success\(\)$/m);
+    // The step that publishes, then tags and makes the GitHub release; the post right after it, last.
+    const publishAt = release.steps.findIndex((step) => /run: bash _dev_\/release\.sh publish "\$VERSION" "\$SUMMARY"$/m.test(step));
+    const announceAt = release.steps.findIndex((step) => /run: bash _dev_\/announce-release\.sh "\$TAG"$/m.test(step));
+    assert.ok(publishAt >= 0 && announceAt === publishAt + 1 && announceAt === release.steps.length - 1);
+    const announce = release.steps[announceAt];
+    assert.match(announce, /^ +if: success\(\) && steps\.plan\.outputs\.release == 'yes' && steps\.plan\.outputs\.notify == 'yes'$/m);
+    assert.match(announce, /^ +TAG: \$\{\{ steps\.plan\.outputs\.tag \}\}$/m);
     assert.match(announce, /^ +continue-on-error: true$/m);
     // Longer than the five-minute window, with room for the last read, the post and their timeouts.
     const minutes = Number(/^ +timeout-minutes: (\d+)$/m.exec(announce)?.[1]);
@@ -710,6 +755,27 @@ test('publish.yml posts after the publish, only when it succeeded, and never fai
     assert.equal(dryRun.steps.join('\n').includes('npm publish'), false);
     assert.match(dryRun.steps.at(-1), /run: bash _dev_\/announce-release\.sh --dry-run /);
     handsFlags(dryRun.steps.at(-1));
+});
+
+test('publish.yml reports a failed release, from its CI to its GitHub release, unless HEAD withholds it', () => {
+    const { 'report-failure': report, release } = jobs('publish.yml');
+    // Runs only when CI or the release failed, on a push: a pull request's dry run reports nothing.
+    assert.match(report.header, /^ {8}needs: \[ci, release\]$/m);
+    assert.match(report.header, /^ {8}if: failure\(\) && github\.event_name == 'push'$/m);
+    assert.match(release.header, /^ {12}tag: \$\{\{ steps\.plan\.outputs\.release == 'yes' && steps\.plan\.outputs\.tag \|\| '' \}\}$/m);
+    const held = report.steps.findIndex((step) => /run: bash _dev_\/release\.sh held$/m.test(step));
+    const notice = report.steps.findIndex((step) => /run: bash _dev_\/announce-release\.sh --failed "\$JOB" \$\{TAG:\+"\$TAG"\}$/m.test(step));
+    assert.ok(held > 0 && notice === held + 1 && notice === report.steps.length - 1, report.steps.join('\n---\n'));
+    assert.match(report.steps[held], /^ +id: held$/m);
+    const step = report.steps[notice];
+    // A merge carrying [bump:none] reports nothing; [skip notification] never silences the notice.
+    assert.match(step, /^ +if: steps\.held\.outputs\.held == 'no'$/m);
+    assert.doesNotMatch(step, /notify/);
+    assert.match(step, /^ +continue-on-error: true$/m);
+    assert.match(step, /^ +timeout-minutes: \d+$/m);
+    assert.match(step, /^ +JOB: \$\{\{ needs\.ci\.result == 'failure' && 'ci' \|\| 'release' \}\}$/m);
+    assert.match(step, /^ +TAG: \$\{\{ needs\.release\.outputs\.tag \}\}$/m);
+    handsValues(step);
 });
 
 test('ci.yml runs this test and the dry run on the latest release', () => {

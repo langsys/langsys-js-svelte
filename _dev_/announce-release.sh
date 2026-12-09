@@ -3,25 +3,28 @@
 # Announces a released version in the Langsys Logs channel in Mattermost, posted as the `langsys` bot
 # as the Langsys API posts its own notices, the way every Langsys SDK does (spec REL-1).
 #
-#   bash _dev_/announce-release.sh
-#       publish.yml, after `npm publish` succeeded: reads the release from the event that started the
-#       run ($GITHUB_EVENT_PATH), waits for npm to list the version, and posts it with the repository
-#       secrets MATTERMOST_BASE_URL (the API root, ending in /api/v4), MATTERMOST_BOT_TOKEN and
-#       MATTERMOST_BOT_CHANNEL_ID, from the environment.
+#   bash _dev_/announce-release.sh vX.Y.Z
+#       publish.yml, once the version is published and its GitHub release made: reads that release
+#       with `gh api` into a file of a release event's shape ({"release": …}; a tag with no release
+#       reads as one with empty notes), waits for npm to list the version, and posts it with the
+#       repository secrets MATTERMOST_BASE_URL (the API root, ending in /api/v4), MATTERMOST_BOT_TOKEN
+#       and MATTERMOST_BOT_CHANNEL_ID, from the environment.
 #
-#   bash _dev_/announce-release.sh --dry-run [vX.Y.Z]
-#       reads that tag's release, or the latest, with `gh api` into a file of the event's shape
-#       ({"release": …}; a tag with no release reads as one with empty notes), and prints the post a
-#       release would make, between workflow-command stop markers, with the channel shown as its
-#       secret's name. It is handed only whether each secret is set (HAS_<NAME>=true), says which are
-#       missing, and posts nothing.
+#   bash _dev_/announce-release.sh --failed JOB [vX.Y.Z]
+#       publish.yml, when a release run failed: posts "**langsys-js-svelte** release failed", with the
+#       version once the run had one ("**langsys-js-svelte X.Y.Z** release failed"), and on the next
+#       line "[Run](https://github.com/<owner>/<repo>/actions/runs/<run id>) · failed in JOB", the run
+#       being $GITHUB_RUN_ID.
+#
+#   bash _dev_/announce-release.sh --dry-run [--failed JOB] [vX.Y.Z]
+#       reads that tag's release, or the latest, the same way, and prints the post a release would
+#       make, or the failure notice, between workflow-command stop markers, with the channel shown as
+#       its secret's name. It is handed only whether each secret is set (HAS_<NAME>=true), says which
+#       are missing, and posts nothing.
 #
 # The post is POST $MATTERMOST_BASE_URL/posts with {"channel_id": …, "message": …}; Mattermost answers
-# 201. The message:
-#   - "**langsys-js-svelte X.Y.Z** released", or "**langsys-js-svelte X.Y.Z** (pre-release) released"
-#     when the version has a semver pre-release part (1.0.0-beta.1). The number alone decides, never
-#     GitHub's pre-release flag or an npm dist-tag: a maintenance release of an older line is no
-#     pre-release, and every app on that line installs it;
+# 201. A release's message:
+#   - "**langsys-js-svelte X.Y.Z** released";
 #   - on the next line, the npm page and https://github.com/<owner>/<repo>/releases/tag/<tag>;
 #   - a blank line, and the release notes, last: carriage returns dropped, trailing whitespace
 #     trimmed, cut at 3,000 code points with "…", and every @ followed by all, channel or here in any
@@ -36,7 +39,7 @@
 # cleans and cuts them as code points, trimming by scanning back from the end; regular expressions
 # see only the 3,000-code-point cut, since jq's slow sharply as their matches grow.
 #
-# Outside a dry run nothing fails the step, as the release is on npm by the time it runs: a missing
+# Outside a dry run nothing fails the step, as the release is on npm by the time it runs, or has failed: a missing
 # secret or a refused post is a ::warning:: and the script exits 0. The token and the URL reach curl
 # in files, never on its command line; no program the script runs is handed a secret in its
 # environment but jq, which is handed the channel; no secret is printed, and curl's own messages,
@@ -67,6 +70,11 @@ if [ "${1:-}" = "--dry-run" ]; then
     dry_run=1
     shift
 fi
+failed=
+if [ "${1:-}" = "--failed" ]; then
+    failed=${2:-}
+    shift 2 2>/dev/null || shift
+fi
 
 warning() {
     echo "::warning::$1"
@@ -77,7 +85,11 @@ give_up() {
         echo "$1" >&2
         exit 1
     fi
-    warning "The release could not be posted to Langsys Logs: $1"
+    if [ -n "$failed" ]; then
+        warning "The failed release could not be reported in Langsys Logs: $1"
+    else
+        warning "The release could not be posted to Langsys Logs: $1"
+    fi
     exit 0
 }
 
@@ -122,49 +134,105 @@ payload() {
             | if length > $limit then .[0:$limit] | rtrim | implode + "…" else implode end
             | gsub(mention; "\(.at)\u200b\(.word)"; "i")) as $notes
         | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
-           message: ("**\($package) \($version)**"
-            + (if $version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-") then " (pre-release)" else "" end)
-            + " released"
+           message: ("**\($package) \($version)** released"
             + "\n[npm](https://www.npmjs.com/package/\($package)/v/\($version))"
             + " · [Release notes](https://github.com/\($repo)/releases/tag/\($tag))"
             + (if $notes == "" then "" else "\n\n" + $notes end))}'
 }
 
-if [ -n "$dry_run" ]; then
-    repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}
-    [ -n "$repo" ] || give_up "the repository's GitHub name could not be found"
-    event=$(mktemp) || give_up "no temporary file"
-    trap 'rm -f "$event" "$event.release"' EXIT
-    if [ -n "${1:-}" ]; then which="tags/$1"; else which=latest; fi
-    if gh api "repos/$repo/releases/$which" >"$event.release" 2>/dev/null; then
-        jq '{release: .}' "$event.release" >"$event" || give_up "the release could not be read"
-    elif [ -n "${1:-}" ] && gh api "repos/$repo/git/ref/tags/$1" >/dev/null 2>&1; then
-        jq -n --arg tag "$1" '{release: {tag_name: $tag, body: ""}}' >"$event"
-    else
-        give_up "no release ${1:-at all} in $repo"
-    fi
+# The failure notice: the package, the version once the run had one, and the run's page with the job
+# that failed. The run id is a placeholder in a dry run outside Actions.
+failure_payload() {
+    MATTERMOST_BOT_CHANNEL_ID=${MATTERMOST_BOT_CHANNEL_ID:-} \
+        jq -nc --arg package "$package" --arg repo "$repo" --arg run "${GITHUB_RUN_ID:-<GITHUB_RUN_ID>}" \
+        --arg job "$failed" --arg tag "${1:-}" '
+        ($tag | ltrimstr("v")) as $version
+        | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
+           message: ("**\($package)\(if $version == "" then "" else " " + $version end)** release failed"
+            + "\n[Run](https://github.com/\($repo)/actions/runs/\($run)) · failed in \($job)")}'
+}
+
+# A dry run: the payload on stdin, printed between markers under which no line of it, the release
+# author's text, is run as a workflow command.
+show() {
+    local missing token built
     missing=$(missing_secrets)
     if [ -z "$missing" ]; then
         echo "The Mattermost secrets are available to this run."
     else
         echo "The Mattermost secrets are not all available to this run; missing: $missing."
     fi
-    # The notes are the release author's text: between these markers no line of them is run as a
-    # workflow command.
     token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     echo "::stop-commands::$token"
-    payload <"$event" | jq '.channel_id = "<MATTERMOST_BOT_CHANNEL_ID>"'
+    jq '.channel_id = "<MATTERMOST_BOT_CHANNEL_ID>"'
     built=$?
     echo "::$token::"
-    exit "$built"
+    return "$built"
+}
+
+# The post. The token reaches curl as a header and the URL, which names the host, as a config file line
+# (its backslashes and quotes escaped, as curl's config syntax wants), each read from a builtin's
+# output, so neither is on its command line.
+send() {
+    local url status
+    url=${MATTERMOST_BASE_URL%/}/posts
+    url=${url//\\/\\\\}
+    url=${url//\"/\\\"}
+    status=$(printf '%s' "$1" |
+        curl -sS -o /dev/null -w '%{http_code}' --max-time "${POST_TIMEOUT_SECONDS:-30}" -X POST \
+            -H 'Content-Type: application/json' \
+            -H @<(printf 'Authorization: Bearer %s\n' "$MATTERMOST_BOT_TOKEN") \
+            -K <(printf 'url = "%s"\n' "$url") \
+            --data-binary @- 2>/dev/null)
+    case "$status" in
+        2??) ;;
+        *) give_up "Mattermost answered HTTP ${status:-000}" ;;
+    esac
+}
+
+if [ -z "$dry_run" ]; then
+    missing=$(missing_secrets)
+    [ -z "$missing" ] || give_up "the Mattermost secrets are not all available to this run; missing: $missing"
+    if [ -n "$failed" ]; then
+        [ -n "${GITHUB_RUN_ID:-}" ] || give_up "no run to link to"
+    else
+        [ -n "${1:-}" ] || give_up "no release tag was given"
+    fi
 fi
 
-missing=$(missing_secrets)
-[ -z "$missing" ] || give_up "the Mattermost secrets are not all available to this run; missing: $missing"
-[ -n "${GITHUB_EVENT_PATH:-}" ] && [ -r "$GITHUB_EVENT_PATH" ] || give_up "no release event to read"
-repo=${GITHUB_REPOSITORY:-}
-[ -n "$repo" ] || give_up "GITHUB_REPOSITORY is not set"
-version=$(jq -r '.release.tag_name | ltrimstr("v")' "$GITHUB_EVENT_PATH") || give_up "its release event could not be read"
+repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}
+[ -n "$repo" ] || give_up "the repository's GitHub name could not be found"
+
+if [ -n "$failed" ]; then
+    body=$(failure_payload "${1:-}") || give_up "its message could not be built"
+    if [ -n "$dry_run" ]; then
+        show <<<"$body"
+        exit
+    fi
+    send "$body"
+    echo "Reported the failed release of $package in Langsys Logs."
+    exit 0
+fi
+
+# The release, read as the event of a published release holds it, so both runs read release.tag_name
+# and release.body the same way.
+event=$(mktemp) || give_up "no temporary file"
+trap 'rm -f "$event" "$event.release"' EXIT
+if [ -n "${1:-}" ]; then which="tags/$1"; else which=latest; fi
+if gh api "repos/$repo/releases/$which" >"$event.release" 2>/dev/null; then
+    jq '{release: .}' "$event.release" >"$event" || give_up "the release could not be read"
+elif [ -n "${1:-}" ] && gh api "repos/$repo/git/ref/tags/$1" >/dev/null 2>&1; then
+    jq -n --arg tag "$1" '{release: {tag_name: $tag, body: ""}}' >"$event"
+else
+    give_up "no release ${1:-at all} in $repo"
+fi
+
+if [ -n "$dry_run" ]; then
+    payload <"$event" | show
+    exit
+fi
+
+version=$(jq -r '.release.tag_name | ltrimstr("v")' "$event") || give_up "the release could not be read"
 
 # npm can take a minute to list a version it has accepted, and the post links to it. Each read is
 # bounded, without the user config: setup-node's holds the publish's credentials, which a read has
@@ -181,24 +249,6 @@ until [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "$package@$version" version 
     sleep "${NPM_POLL_SECONDS:-10}"
 done
 
-body=$(payload <"$GITHUB_EVENT_PATH") || give_up "its message could not be built"
-
-# The token reaches curl as a header and the URL, which names the host, as a config file line (its
-# backslashes and quotes escaped, as curl's config syntax wants), each read from a builtin's output, so
-# neither is on its command line.
-url=${MATTERMOST_BASE_URL%/}/posts
-url=${url//\\/\\\\}
-url=${url//\"/\\\"}
-status=$(printf '%s' "$body" |
-    curl -sS -o /dev/null -w '%{http_code}' --max-time "${POST_TIMEOUT_SECONDS:-30}" -X POST \
-        -H 'Content-Type: application/json' \
-        -H @<(printf 'Authorization: Bearer %s\n' "$MATTERMOST_BOT_TOKEN") \
-        -K <(printf 'url = "%s"\n' "$url") \
-        --data-binary @- 2>/dev/null)
-
-case "$status" in
-    2??) ;;
-    *) give_up "Mattermost answered HTTP ${status:-000}" ;;
-esac
-
+body=$(payload <"$event") || give_up "its message could not be built"
+send "$body"
 echo "Posted $package $version to Langsys Logs."
