@@ -1,7 +1,9 @@
 import { createRequestScope, generateCustomId, type iCategories, type iContentBlock, type RenderedNode } from 'langsys-js-typescript';
 import RenderedNodes from '$lib/components/RenderedNodes.svelte';
 import { prepareNodes } from '$lib/components/transform.js';
+import { t } from '$lib/index.js';
 import { render } from 'svelte/server';
+import { get } from 'svelte/store';
 import { describe, expect, it } from 'vitest';
 import VarContent from './VarContent.svelte';
 
@@ -136,7 +138,7 @@ describe('a nested unit inside a block (VAR-2)', () => {
         expect(translated).toMatch(/<p data-ls-phrase[^>]*>1 file per Ana<\/p>/);
     });
 
-    it("writes a Date beside a plural in a phrase, or as a whole branch of it, as a date for the locale, and a number in a plain argument as written where the plural's # and a number argument are formatted, as source as it does translated", async () => {
+    it("writes a Date beside a plural in a phrase, or as a whole branch of it, as a date for the locale, and a number in a plain argument formatted for the locale as the plural's # and a number argument are, as source as it does translated", async () => {
         const changes = '{n, plural, one {# change} other {# changes}} since {since}';
         const edits = '{n, plural, =0 {{since}} other {# edits since {since}}}';
         const totals = '{n, plural, one {# file} other {# files}} totalling {total}, or {total, number}';
@@ -144,7 +146,7 @@ describe('a nested unit inside a block (VAR-2)', () => {
         expect(source.phrases).toEqual(expect.arrayContaining([changes, edits, totals]));
         expect(source.body).toMatch(/<p data-ls-phrase[^>]*>2 changes since Oct 18, 2026<\/p>/);
         expect(source.body).toMatch(/<p data-ls-phrase[^>]*>Oct 18, 2026<\/p>/);
-        expect(source.body).toMatch(/<p data-ls-phrase[^>]*>12,345 files totalling 67890\.5, or 67,890\.5<\/p>/);
+        expect(source.body).toMatch(/<p data-ls-phrase[^>]*>12,345 files totalling 67,890\.5, or 67,890\.5<\/p>/);
         const catalog = {
             NAMES: {
                 [changes]: '{n, plural, one {# modifica} other {# modifiche}} dal {since}',
@@ -155,7 +157,22 @@ describe('a nested unit inside a block (VAR-2)', () => {
         const translated = (await rendered('it-it', catalog)).body;
         expect(translated).toMatch(/<p data-ls-phrase[^>]*>2 modifiche dal 18 ott 2026<\/p>/);
         expect(translated).toMatch(/<p data-ls-phrase[^>]*>18 ott 2026<\/p>/);
-        expect(translated).toMatch(/<p data-ls-phrase[^>]*>12\.345 file per 67890\.5, ovvero 67\.890,5<\/p>/);
+        expect(translated).toMatch(/<p data-ls-phrase[^>]*>12\.345 file per 67\.890,5, ovvero 67\.890,5<\/p>/);
+    });
+
+    it('writes a number as given where the translation also selects on its name, and formats it beside a plural (README)', async () => {
+        const selected = 'Selected {n} files';
+        const found = 'Found {n} files';
+        const catalog = {
+            NAMES: {
+                [selected]: '{n, select, other {{n} file selezionati}}',
+                [found]: '{n, plural, one {# file trovato} other {{n} file trovati}}',
+            },
+        } as unknown as iCategories;
+        const scope = await createRequestScope({ locale: 'it-it', catalog });
+        let texts: string[] = [];
+        scope.run(() => (texts = [get(t)(selected, 'NAMES', { n: 12345 }), get(t)(found, 'NAMES', { n: 12345 })]));
+        expect(texts).toEqual(['12345 file selezionati', '12.345 file trovati']);
     });
 
     it('quotes a value or an element an apostrophe opens in a phrase holding an ICU argument, as ICU does, as source as it does translated', async () => {
