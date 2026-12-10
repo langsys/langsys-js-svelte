@@ -1,7 +1,8 @@
 /**
  * _dev_/release.sh, the release publish.yml makes of every push to main (spec REL-2): the version, tag
- * and notes it plans from git histories built here, each vector giving what the Langsys API's
- * deploy-server.sh gives for the same messages (its _directive_lines and _bump_marker); the version
+ * and notes it plans from git histories built here, its directive lines and their marker read as the
+ * Langsys API's deploy-server.sh reads them (its _directive_lines and _bump_marker), with the refusals
+ * a deploy does not make; the version
  * stamped into the build; the publish, the tag and the GitHub release against stand-ins for `npm` and
  * `gh`, re-runs included; a pull request's dry run; whether HEAD withholds its release, for the
  * failure notice; and the release workflow's wiring. `node --test _dev_/release.test.mjs` (CI's
@@ -214,6 +215,12 @@ function releases(plan, version) {
     assert.equal(plan.tag, `v${version}`);
 }
 
+/** Deletes HEAD's commit object, so its ref still resolves and its message cannot be read. */
+function loseHead(h) {
+    const sha = h.head;
+    rmSync(join(h.dir, '.git', 'objects', sha.slice(0, 2), sha.slice(2)));
+}
+
 /** The run fails with the error, and plans nothing. */
 function fails(plan, error) {
     assert.equal(plan.code, 1, plan.stdout);
@@ -327,9 +334,11 @@ test('with no version tag, only [version:X.Y.Z] releases, with the subjects of e
         for (let i = 1; i <= 16; i++) h.commit(`Change ${i}`);
         return h.commit(message);
     };
-    const error = /^::error::a first release is named with \[version:X\.Y\.Z\], or merged unreleased with \[bump:none\]$/m;
+    const error = /^::error::a first release is named with \[version:X\.Y\.Z\] on HEAD, or held with \[bump:none\]$/m;
     fails(first('Ship').plan(), error);
     fails(first('Ship\n\n[bump:minor]').plan(), error);
+    // Named on an earlier commit, it is not HEAD's.
+    fails(first('Pick\n\n[version:0.1.0]').commit('Fix').plan(), error);
     assert.equal(first('Wait\n\n[bump:none]').plan().release, 'no');
     const plan = first('Ship\n\n[version:0.1.0]').plan();
     releases(plan, '0.1.0');
@@ -454,53 +463,57 @@ test('held: only [bump:none] on a directive line of HEAD withholds its release, 
     assert.equal(h.commit('Prose\n\nThis says [bump:none] in a sentence.').held(), 'no');
     // A marker on an earlier commit never withholds HEAD's.
     assert.equal(h.commit('Hold\n\n[bump:none]').commit('Fix').held(), 'no');
+    // A message that cannot be read withholds nothing, so the failure is reported.
+    const lost = new History().commit('Hold\n\n[bump:none]');
+    loseHead(lost);
+    const result = lost.plan([], {}, SCRIPT, 'held');
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.equal(result.held, 'no');
+    assert.match(result.stdout, /^::warning::HEAD's message could not be read, so the failure is reported$/m);
 });
 
-test('the merge that adopts release on merge must say what it releases', () => {
+test('a HEAD whose message cannot be read fails the plan, naming it', () => {
+    const h = new History().commit('Fix').tag('v1.0.0').commit('Ship\n\n[version:2.0.0]');
+    loseHead(h);
+    fails(h.plan(), /^::error::HEAD's message could not be read$/m);
+});
+
+test('a marker the plan refuses stays among the commits the next merge reads, until a HEAD names its own', () => {
+    const error = /^::error::\[bump:minro\] is no version marker/m;
+    const refused = () => new History().commit('Fix').tag('v1.0.0').commit('Add moves\n\n[bump:minro]');
+    fails(refused().plan(), error);
+    fails(refused().commit('Fix the docs').plan(), error);
+    releases(refused().commit('Fix the docs\n\n[bump:minor]').plan(), '1.1.0');
+    releases(refused().commit('Fix the docs\n\n[version:1.0.1]').plan(), '1.0.1');
+});
+
+test('until a release is made on a push to main, every HEAD names its version or holds the release', () => {
+    const error =
+        /^::error::until a version is released on a push to main, HEAD carries \[version:X\.Y\.Z\], or \[bump:none\] to hold the release: v1\.0\.0 was not, and main may hold changes past it$/m;
+    // v1.0.0, released by hand from a publish workflow that ran on a published GitHub release.
+    const byHand = () =>
+        new History({ withScript: false })
+            .commit('Publish on a release', { file: '.github/workflows/publish.yml' })
+            .tag('v1.0.0')
+            .commit('Rename the store option');
     const merged = (message) => {
-        const h = new History({ withScript: false }).commit('Fix').tag('v1.0.0');
-        h.commit('Rename the store option');
+        const h = byHand();
         h.branch('release').commit('Release on every merge', { file: '_dev_/release.sh' }).checkout('main');
         return h.merge('release', message);
     };
-    const error =
-        /^::error::the push that adds release on merge must carry \[bump:none\] or \[version:X\.Y\.Z\] on its HEAD: main may hold changes past v1\.0\.0$/m;
+    // The merge that adds the workflow.
     fails(merged('Release on every merge').plan(), error);
     fails(merged('Release on every merge\n\n[bump:major]').plan(), error);
-    releases(merged('Release on every merge\n\n[version:2.0.0]').plan(), '2.0.0');
     assert.equal(merged('Release on every merge\n\n[bump:none]').plan().release, 'no');
-    // Once main holds the script, a merge needs no marker.
-    releases(merged('Release on every merge\n\n[bump:none]').commit('Fix the docs').plan(), '1.0.1');
-});
-
-test('the push that adopts release on merge is told by main before it, as the push event names it', () => {
-    // A direct push of several commits, the first adding the script: HEAD's first parent holds it.
-    const pushed = (message) => {
-        const h = new History({ withScript: false }).commit('Fix').tag('v1.0.0').commit('Rename the store option');
-        const before = h.head;
-        h.commit('Release on every merge', { file: '_dev_/release.sh' }).commit(message);
-        const event = join(work, `push-${++runs}.json`);
-        writeFileSync(event, JSON.stringify({ before, after: h.head }));
-        return { h, event };
-    };
-    const error =
-        /^::error::the push that adds release on merge must carry \[bump:none\] or \[version:X\.Y\.Z\] on its HEAD: main may hold changes past v1\.0\.0$/m;
-    const plain = pushed('Fix the docs');
-    fails(plain.h.plan([], { GITHUB_EVENT_PATH: plain.event }), error);
-    // Control: read from HEAD's first parent instead, the push would release a patch.
-    releases(plain.h.plan(), '1.0.1');
-    const named = pushed('Fix the docs\n\n[version:2.0.0]');
-    releases(named.h.plan([], { GITHUB_EVENT_PATH: named.event }), '2.0.0');
-    // A later push, whose main before it holds the script, needs no marker.
-    const later = pushed('Fix the docs\n\n[bump:none]');
-    const event = join(work, `push-${++runs}.json`);
-    const before = later.h.head;
-    later.h.commit('Fix the tests');
-    writeFileSync(event, JSON.stringify({ before, after: later.h.head }));
-    releases(later.h.plan([], { GITHUB_EVENT_PATH: event }), '1.0.1');
-    // A previous main this clone does not hold (a forced push) leaves it to HEAD's first parent.
-    writeFileSync(event, JSON.stringify({ before: '0'.repeat(40), after: later.h.head }));
-    releases(later.h.plan([], { GITHUB_EVENT_PATH: event }), '1.0.1');
+    // A direct push of several commits, the first adding the script.
+    fails(byHand().commit('Release on every merge', { file: '_dev_/release.sh' }).commit('Fix the docs').plan(), error);
+    // A [bump:minor] merge after the adoption held, or its run failed: still nothing released on a push.
+    fails(merged('Release on every merge\n\n[bump:none]').commit('Add moves\n\n[bump:minor]').plan(), error);
+    fails(merged('Release on every merge\n\n[version:2.0.0]').commit('Fix the docs').plan(), error);
+    // Named on HEAD, it releases, and the push after that release is versioned by its markers.
+    const adopted = merged('Release on every merge\n\n[version:2.0.0]');
+    releases(adopted.plan(), '2.0.0');
+    releases(adopted.tag('v2.0.0').commit('Fix the docs').plan(), '2.0.1');
 });
 
 test("a pull request's dry run plans its merge from its title and description", () => {
@@ -604,13 +617,13 @@ test('publish.yml releases each push to main after the CI it calls, one run at a
     assert.match(release.header, /^ {12}contents: write$/m);
     assert.match(release.header, /^ {12}id-token: write$/m);
 
-    // The release job alone waits in the queue, which never cancels a run; GitHub refuses
-    // cancel-in-progress beside queue.
-    assert.match(release.header, /^ {8}concurrency:\n {12}group: release\n {12}queue: max$/m);
+    // Push runs wait in one queue, each whole run with its CI, so merges release in the order they
+    // reached main; every other run has a group of its own. The queue never cancels a run, and
+    // GitHub refuses cancel-in-progress beside it. No job has a group of its own.
+    assert.match(publish, /^concurrency:\n {4}group: \$\{\{ github\.event_name == 'push' && 'release' \|\| github\.run_id \}\}\n {4}queue: max$/m);
     assert.doesNotMatch(publish, /cancel-in-progress/);
-    assert.doesNotMatch(publish.slice(0, publish.indexOf('\njobs:\n')), /concurrency/);
     for (const [name, job] of Object.entries(all)) {
-        if (name !== 'release') assert.doesNotMatch(`${job.header}\n${job.steps.join('\n')}`, /concurrency/, name);
+        assert.doesNotMatch(`${job.header}\n${job.steps.join('\n')}`, /concurrency/, name);
     }
 
     // In order: every tag fetched, the plan, the build with the version stamped, the publish with the
@@ -650,6 +663,11 @@ test('publish.yml releases each push to main after the CI it calls, one run at a
     assert.match(ci_, /^ {4}pull_request:$/m);
     assert.match(ci_, /^ {4}workflow_call:$/m);
     assert.doesNotMatch(ci_, /branches: \[main\]/);
+
+    // The release test reads no setting and calls no API, so CI hands it no token.
+    const step = workflow('ci.yml').match(/^ {12}- run: node --test _dev_\/release\.test\.mjs\n(?: {14}.*\n)*/m);
+    assert.ok(step, 'the release test runs in CI');
+    assert.doesNotMatch(step[0], /TOKEN|secrets\./);
 });
 
 test('no workflow hands a commit message, a description or release notes to a step through an expression', () => {

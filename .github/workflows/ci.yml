@@ -41,11 +41,9 @@ jobs:
             - run: node --test _dev_/announce-release.test.mjs
 
             # The release on every merge to main (publish.yml) works out its version and notes with
-            # _dev_/release.sh, tested here against git histories built in the test. It reads the
-            # repository's merge settings back where the token may see them.
+            # _dev_/release.sh, tested here against git histories built in the test, with stand-ins for
+            # npm and gh. The repository's settings are read back by hand, by an admin (PUBLISHING.md).
             - run: node --test _dev_/release.test.mjs
-              env:
-                  GH_TOKEN: ${{ github.token }}
 
             - name: Print the Langsys Logs post for the latest release
               env:

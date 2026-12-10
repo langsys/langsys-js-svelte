@@ -61,13 +61,17 @@ the last tag, so repositories that ship together merge with `[bump:none]` until 
    publish that fails leaves the version free for the next run.
 5. **The post** to Langsys Logs, below.
 
-The release job runs one at a time: its runs wait in one queue (`concurrency: { group: release,
-queue: max }`, up to 100, in the order they started waiting), and a run in progress is never
-cancelled, so each merge is released by its own run, with its own markers, counting from the tag
-the run before it pushed. Pull requests' dry runs never join the queue. When a run comes after a
-later merge's release, so that the last version's tag sits on a commit that descends from its
-merge, that release holds the merge's changes: the run releases and posts nothing, and finishes
-green. A last version's tag on a commit the merge neither holds nor leads to fails the run.
+Pushes to `main` run one whole run at a time, CI included: they wait in one queue
+(`concurrency: { group: ${{ github.event_name == 'push' && 'release' || github.run_id }}, queue:
+max }` on the workflow, up to 100, in the order they started waiting), and a run in progress is
+never cancelled. Merges are released in the order they reached `main`, each by its own run, with
+its own markers, counting from the tag the run before it pushed; a merge's CI runs once the
+previous merge's release is done. Every other run, such as a pull request's dry run, has a group of
+its own and never joins the queue. When a run comes after a later merge's release anyway (a re-run
+of an old merge's run, or one GitHub started out of turn), so that the last version's tag sits on a
+commit that descends from its merge, that release holds the merge's changes: the run releases and
+posts nothing, and finishes green. A last version's tag on a commit the merge neither holds nor
+leads to fails the run.
 
 A merge that already carries its `vX.Y.Z` tag is released as that version whatever its markers say,
 without those checks, so its run can be re-run: the re-run publishes nothing npm already lists,
@@ -75,21 +79,28 @@ makes the GitHub release only if the tag has none, and posts again unless the me
 silence the post. Every other merge whose version npm already lists fails before its publish: that
 version holds other code.
 
-A first release, in a repository with no version tag, is named with `[version:X.Y.Z]`; any other
-marker, or none, fails it, and `[bump:none]` merges without releasing. The push that adopts release
-on merge, whose `main` before it (the push event's `before`, which a re-run keeps) has no release
-script, is held to the same, whether it is a merge or a direct push of several commits, since
-`main` may hold changes past the last tag that a computed patch would hand to every app on the
-line.
+Until the last version's tag is on a commit that holds `_dev_/release.sh`, which is until the first
+release made on a push to `main`, every push's HEAD carries `[version:X.Y.Z]`, which releases that
+version, or `[bump:none]`, which merges without releasing; anything else, a marker on an earlier
+commit included, fails the run before anything is published. `main` may hold changes past the last
+tag that a computed patch would hand to every app on the line, and the merge that adds the workflow
+is not the only one that can reach them: its own run may fail, or it may hold with `[bump:none]`,
+and the merges after it then meet the same rule. In a repository with no version tag the same rule
+makes a first version chosen, never computed.
 
-The release test, `node --test _dev_/release.test.mjs` in CI's check job, builds git histories and
-checks the version and notes each gives, each vector as the Langsys API's `deploy-server.sh` reads
-the same messages, with a control that a parser reading markers anywhere fails the vector of a
-marker in a sentence, against a stand-in npm that lists the versions each vector names; the stamp;
-the publish, the tag and the release against stand-ins for `npm` and `gh`, re-runs included; the
-pull request's dry run; whether a merge withholds its release, for the failure notice; and the
-workflow's wiring, including that no workflow hands a commit message, a description or release
-notes to a step through an expression.
+The release test, `node --test _dev_/release.test.mjs` in CI's check job, covers:
+
+- the version and notes the plan gives for git histories it builds, against a stand-in npm that
+  lists the versions each names. Directive lines, and the marker they name, are read as the Langsys
+  API's `deploy-server.sh` reads them, and a control shows that a parser reading markers anywhere
+  fails the vector of a marker in a sentence. The plan also refuses what a deploy would take, such as
+  a marker it does not know or two different named versions;
+- the stamp;
+- the publish, the tag and the release against stand-ins for `npm` and `gh`, re-runs included;
+- the pull request's dry run;
+- whether a merge withholds its release, for the failure notice;
+- the workflow's wiring, including that no workflow hands a commit message, a description or release
+  notes to a step through an expression.
 
 The repository's settings are checked by hand, once they are set, signed in as one of its admins:
 GitHub shows the merge settings to no one else.
@@ -210,7 +221,10 @@ workflows together.
 Langsys Logs gets the failure notice, with a link to the run and the job that failed.
 
 - **Before the publish** (CI, or markers or a version the plan refuses): nothing is released. Fix
-  it and merge again, or re-run the run for a cause outside the code.
+  it and merge again, or re-run the run for a cause outside the code. A marker the plan refuses
+  stays among the commits the next merge reads, so that merge fails the same way unless its own HEAD
+  carries `[version:X.Y.Z]` or a `[bump:…]`, which settles the version without reading the commits
+  before it.
 - **At the publish** (a registry outage, the trusted-publisher settings): there is no tag and no
   GitHub release, and the version is free. For a cause outside the code, fix it and re-run the
   failed run from the Actions tab; for a cause in the code, fix it and merge, and that run counts to

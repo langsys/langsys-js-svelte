@@ -16,6 +16,14 @@ on:
                 description: The released tag whose Langsys Logs post to print (vX.Y.Z); empty for the latest release
                 required: false
 
+# Pushes to main run one whole run at a time, CI included, in the order they started waiting (up to
+# 100 wait), so merges are released in the order they reached main, each by its own run with its own
+# markers, counting from the tag the run before it pushed. A run in progress is never cancelled. Every
+# other run has a group of its own, so pull requests' dry runs never join the queue.
+concurrency:
+    group: ${{ github.event_name == 'push' && 'release' || github.run_id }}
+    queue: max
+
 jobs:
     # The repository's CI, run once on the merge: ci.yml leaves pushes to main to this workflow.
     ci:
@@ -31,12 +39,6 @@ jobs:
         permissions:
             contents: write
             id-token: write
-        # Releases run one at a time, in the order they started waiting (up to 100 wait), each counting
-        # from the tag the one before pushed, so every merge is released by its own run with its own
-        # markers. A run in progress is never cancelled. Pull requests' dry runs never join the queue.
-        concurrency:
-            group: release
-            queue: max
         # The tag of the version this run releases, once it has one, for the failure notice.
         outputs:
             tag: ${{ steps.plan.outputs.release == 'yes' && steps.plan.outputs.tag || '' }}

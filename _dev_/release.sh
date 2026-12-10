@@ -14,9 +14,8 @@
 #       its title and description, the message its merge will have: a dry run before the merge.
 #       Fails before anything is published for a version marker it does not know, two different
 #       named versions, a version not above the last or above every version npm lists, a last
-#       version's tag on a line HEAD does not hold, and a first release, or the push that adopts this
-#       script, that names no version. A push's main before it comes from the event in
-#       $GITHUB_EVENT_PATH.
+#       version's tag on a line HEAD does not hold, and a HEAD that names no version before the
+#       first release this script makes.
 #
 #   bash _dev_/release.sh held
 #       Whether HEAD's markers withhold its release ([bump:none]), as held=yes or held=no: a failed
@@ -45,10 +44,11 @@
 # The version. The last version is the highest vX.Y.Z tag in the repository (tags such as
 # v-last-svelte4-compat are not versions). When an untagged HEAD does not reach it, a later merge was
 # released first: if the tagged commit descends from HEAD, that release holds HEAD's changes and
-# nothing is released; otherwise the run fails. With no version tag, only [version:X.Y.Z] releases,
-# and so for the push that adopts this script, whose main before it has none: main may hold changes
-# past the last tag. A HEAD that already carries a vX.Y.Z tag is released as that version whatever its
-# markers say, without these checks, so its run can be re-run.
+# nothing is released; otherwise the run fails. Until the last version's tag is on a commit holding
+# this script, which is until the first release it makes, every HEAD carries [version:X.Y.Z] or
+# [bump:none]: main may hold changes past the last tag, and a first version is chosen, never computed.
+# A HEAD that already carries a vX.Y.Z tag is released as that version whatever its markers say,
+# without these checks, so its run can be re-run.
 #
 # The summary: with [deploy_summary] on a directive line of HEAD, HEAD's body without its directive
 # lines, which is the pull request's description; otherwise, or when that leaves nothing, the
@@ -137,9 +137,11 @@ output() {
     fi
 }
 
+# HEAD's message, without carriage returns. It returns its failure rather than failing, since it runs
+# in a command substitution, where a fail would end only the subshell; each caller says what it means.
 head_message() {
     local message
-    message=$(git log -1 --format=%B HEAD) || fail "HEAD's message could not be read"
+    message=$(git log -1 --format=%B HEAD) || return 1
     printf '%s' "${message//$'\r'/}"
 }
 
@@ -189,7 +191,7 @@ plan() {
             fail "the pull request could not be read from the event"
         message=${message//$'\r'/}
     else
-        message=$(head_message)
+        message=$(head_message) || fail "HEAD's message could not be read"
     fi
     local head_directives
     head_directives=$(directive_lines "$message")
@@ -224,25 +226,16 @@ plan() {
         local named
         named=$(grep -oE '\[version:[^]]*\]' <<<"$read_lines" | awk '!seen[$0]++' | paste -sd ' ' -)
         [[ $named != *" "* ]] || fail "$named name different versions: a release has one"
-        # A first version is chosen, never computed; so is the version of the push that adopts this
-        # script, since main may already hold changes past the last tag that a computed patch would
-        # hand to every app on the line. That push is the one whose main before it, which its event
-        # names and a re-run keeps, has no release script; a merge or a direct push of several commits
-        # alike. A pull request's merge, or a push whose previous main is unknown here, has its first
-        # parent for it.
-        local before=
-        if [ "${1:-}" != "--pull-request" ] && [ -n "${GITHUB_EVENT_PATH:-}" ]; then
-            before=$(jq -r '.before // empty' "$GITHUB_EVENT_PATH" 2>/dev/null)
-        fi
-        if [ -z "$before" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
-            before=HEAD^1
-        fi
-        if [ -z "$last_tag" ] || ! git cat-file -e "$before:_dev_/release.sh" 2>/dev/null; then
-            case $bump in
+        # Until a version is released on a push to main, which a tag on a commit holding this script
+        # shows, every push's HEAD names its version or holds the release: main may hold changes past
+        # the last tag that a computed patch would hand to every app on the line, and a first version
+        # is chosen, never computed.
+        if [ -z "$last_tag" ] || ! git cat-file -e "$last_tag^{commit}:_dev_/release.sh" 2>/dev/null; then
+            case $(bump_marker "$head_directives") in
                 explicit:* | none) ;;
                 *)
-                    [ -n "$last_tag" ] || fail "a first release is named with [version:X.Y.Z], or merged unreleased with [bump:none]"
-                    fail "the push that adds release on merge must carry [bump:none] or [version:X.Y.Z] on its HEAD: main may hold changes past $last_tag"
+                    [ -n "$last_tag" ] || fail "a first release is named with [version:X.Y.Z] on HEAD, or held with [bump:none]"
+                    fail "until a version is released on a push to main, HEAD carries [version:X.Y.Z], or [bump:none] to hold the release: $last_tag was not, and main may hold changes past it"
                     ;;
             esac
         fi
@@ -310,7 +303,10 @@ plan() {
 }
 
 held() {
-    if [ "$(bump_marker "$(directive_lines "$(head_message)")")" = none ]; then
+    # A message that cannot be read withholds nothing, so the failure is reported.
+    local message
+    message=$(head_message) || echo "::warning::HEAD's message could not be read, so the failure is reported"
+    if [ "$(bump_marker "$(directive_lines "$message")")" = none ]; then
         output held yes
     else
         output held no
