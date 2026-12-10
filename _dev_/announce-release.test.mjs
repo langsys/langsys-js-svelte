@@ -389,8 +389,14 @@ test('nor can they with the @ or a letter written as an HTML character reference
         // Control: the notes as written notify it.
         assert.equal(notifiesChannel(expected('4.2.0', notes)), true, notes);
     }
-    const other = '&#64;babel/core &amp;all &#64;channe';
+    // Other @ words, and a reference without its `;`, which Mattermost leaves as plain text, are left
+    // as written: as written they notify no one.
+    const other = '&#64;babel/core &amp;all &#64;channe &#64channel @&#99hannel';
     assert.equal(message(await post({ body: other })), expected('4.2.0', other));
+    assert.equal(notifiesChannel(expected('4.2.0', other)), false);
+    // A reference longer than the eight digits the server reads is quieted all the same.
+    const long = '&#0000000064;channel';
+    assert.equal(message(await post({ body: long })), expected('4.2.0', `&#0000000064;${ZWSP}channel`));
 });
 
 test('empty notes leave the post ending at the links', async () => {

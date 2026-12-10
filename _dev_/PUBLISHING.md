@@ -133,8 +133,9 @@ sends `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …
   (`@Channel:`, `@allison`), gets a zero-width space after it, so the post never notifies the whole
   channel. Mattermost decodes HTML character references before it looks for mentions, so the `@`
   and any of the word's letters count written as one too (`&#64;channel`, `&commat;here`,
-  `@&#99;hannel`). Other `@` words, such as `@babel/core`, are left as written. Empty notes add
-  nothing, and the post ends at the links.
+  `@&#99;hannel`), with any number of digits. A reference without its `;` is plain text to
+  Mattermost and is left as written (`&#64channel`), as are other `@` words, such as
+  `@babel/core`. Empty notes add nothing, and the post ends at the links.
 
 The notes go from a file into `jq`, never through an environment variable or an argument: a release
 body can reach 125,000 characters, and Linux allows one variable or one argument 128 KiB. `jq`
