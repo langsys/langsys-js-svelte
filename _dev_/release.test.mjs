@@ -303,6 +303,12 @@ test('a version marker it does not know fails the run, wherever it is read for t
     fails(released41().commit('Padded\n\n[version:4.03.0]').plan(), unknown);
     releases(released41().commit('Zeros\n\n[version:10.0.0]').plan(), '10.0.0');
     fails(released41().commit('Typo\n\n[bump:minro] [deploy_summary]').plan(), unknown);
+    // In another letter case, or with spaces inside its brackets, it is no marker either.
+    for (const marker of ['[Bump:Minor]', '[ bump:minor]', '[bump: minor]', '[bump :minor ]', '[BUMP:none]', '[Version:5.0.0]', '[version: 5.0.0]']) {
+        const plan = released41().commit(`Case\n\n${marker}`).plan();
+        fails(plan, unknown);
+        assert.ok(plan.stdout.includes(`::error::${marker} is no version marker`), marker);
+    }
     // Read from an earlier commit when HEAD has no version marker; not read when HEAD has one.
     fails(released41().commit('Typo\n\n[bump:minro]').commit('Fix').plan(), unknown);
     releases(released41().commit('Typo\n\n[bump:minro]').commit('Fix\n\n[bump:patch]').plan(), '4.1.1');

@@ -24,8 +24,9 @@ written in a sentence is never read.
 The merge's markers decide; only when they hold no version marker do those of the commits since
 the last version's tag, with `[bump:none]` taken out of them, since only the merge withholds a
 release. Among the markers read, `[version:X.Y.Z]` comes first, then `[bump:none]`, then major,
-minor and patch. Every version is a plain `X.Y.Z`: a version marker the run does not know
-(`[version:2.0.0-beta.1]`, `[version:2.03.0]`, `[bump:minro]`) fails it, and so do two different
+minor and patch. Every version is a plain `X.Y.Z`: a version marker the run does not know, in any
+letter case and with any spaces inside its brackets (`[version:2.0.0-beta.1]`, `[version:2.03.0]`,
+`[bump:minro]`, `[Bump:Minor]`, `[ bump:minor]`), fails it, and so do two different
 `[version:X.Y.Z]` among the lines read; a `[version:X.Y.Z]` on the merge settles it, since the
 merge's lines are then the only ones read.
 

@@ -92,9 +92,10 @@ bump_marker() {
     done
 }
 
-# Every [version:...] or [bump:...] in the directive lines $1 that is no version marker, each once.
+# Every [version:...] or [bump:...] in the directive lines $1 that is no version marker, each once:
+# found in any letter case and with any spaces inside its brackets, and known only as written.
 unknown_markers() {
-    grep -oE '\[(version|bump):[^]]*\]' <<<"$1" |
+    grep -oiE '\[[[:space:]]*(version|bump)[[:space:]]*:[^]]*\]' <<<"$1" |
         grep -vxE "$VERSION_MARKER|\\[bump:(major|minor|patch|none)\\]" | awk '!seen[$0]++' | paste -sd ' ' -
 }
 

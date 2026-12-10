@@ -375,6 +375,7 @@ test('nor can they with the @ or a letter written as an HTML character reference
     const cases = [
         ['&#64;channel', `&#64;${ZWSP}channel`],
         ['&#x40;Here', `&#x40;${ZWSP}Here`],
+        ['&#x040;here', `&#x040;${ZWSP}here`],
         ['&#X0040;ALL:', `&#X0040;${ZWSP}ALL:`],
         ['&commat;all', `&commat;${ZWSP}all`],
         ['@&#99;hannel', `@${ZWSP}&#99;hannel`],
