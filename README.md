@@ -695,7 +695,15 @@ Values are converted to Langsys syntax as they are read: `{{name}}` becomes `{na
 
 **Numbers print as plain digits**, as i18next print them: `$t('footer.copyright', { year: 2026 })` shows `© 2026` in every locale, and a plural still selects by the number. This needs langsys-js-typescript 0.7.7 or later; an earlier core groups them for the locale (`© 2,026` in English), so pass a year or an ID as a string there (`{ year: '2026' }`).
 
-**Keep the translations you already have.** Before deleting `es.json`, `fr.json` and the rest, send them to Langsys as human translations, so they show at once and aren't machine-translated again. No JavaScript package does this yet: register each phrase with its translations through `POST /api/translatable-items` (each item's `translations` list, one `{ locale, translation }` per language), or use the PHP SDK's `importLegacyTranslations()`. The answer counts the translations saved and those skipped for the plan's human-translation word limit (`human_translations_saved`, `human_translations_skipped`).
+**Keep the translations you already have.** Before deleting `es.json`, `fr.json` and the rest, import them once, so they show at once as human translations instead of being machine-translated again. With langsys-js-typescript 0.7.7 or later, run the core's import from a shell or a build step, never in the browser, since it needs a key that can write:
+
+```sh
+# LANGSYS_PROJECT_ID and LANGSYS_API_KEY come from the environment: a CI secret, or an env file the shell loads.
+npx -p langsys-js-typescript langsys-import \
+    --source src/lib/locales/en.json --target es-es=src/lib/locales/es.json --target fr-fr=src/lib/locales/fr.json --format i18next
+```
+
+Each key registers as the phrase `$t()` registers for it, with the same key's value in each target locale as its translation. A target value that is missing, empty or not converted is listed and left for machine translation, as is anything past the plan's human-translation word limit, which the command counts. `--dry-run` lists what would be sent with no key and no request. On an earlier core, register each phrase with its translations through `POST /api/translatable-items` yourself. See [langsys-js-typescript's README](https://github.com/langsys/langsys-js-typescript#keeping-the-translations-you-already-have).
 
 ## Upgrading from 3.x
 
