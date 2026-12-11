@@ -1,6 +1,6 @@
 {
     "name": "langsys-js-svelte",
-    "version": "4.1.0",
+    "version": "0.0.0",
     "author": "Langsys",
     "license": "MIT",
     "homepage": "https://github.com/langsys/langsys-js-svelte",
@@ -21,8 +21,7 @@
         "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
         "test": "vitest",
         "lint": "prettier --check . && eslint .",
-        "format": "prettier --write .",
-        "release": "./_dev_/publish.sh"
+        "format": "prettier --write ."
     },
     "exports": {
         ".": {
@@ -66,6 +65,7 @@
         "@sveltejs/vite-plugin-svelte": "^7.0.0",
         "@typescript-eslint/eslint-plugin": "^8.59.0",
         "@typescript-eslint/parser": "^8.59.0",
+        "commonmark": "0.31.2",
         "eslint": "^10.2.1",
         "eslint-config-prettier": "^10.1.8",
         "eslint-plugin-svelte": "^3.17.1",

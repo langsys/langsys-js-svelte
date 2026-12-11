@@ -28,6 +28,10 @@ yarn.lock
 /contract-fixture
 /vectors
 
+# Mattermost's fork of marked, which the release post's test renders posts with: the commit Mattermost
+# pins, byte for byte, and the test checks its hash.
+/_dev_/vendor
+
 # The upgrade audit is one wide table for the same reason: padded, every row is the width of
 # the longest evidence cell.
 _dev_/upgrade/AUDIT.md
