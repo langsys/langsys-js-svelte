@@ -1,4 +1,4 @@
-# GitHub CLI Setup for Release Automation
+# GitHub CLI Setup
 
 ## Installation
 
@@ -53,24 +53,24 @@ gh auth login --with-token < token.txt
 gh auth status
 ```
 
-## How the Release Script Uses GitHub CLI
+## Where `gh` Is Used
 
-The release script (`_dev_/publish.sh`) stops when `gh` is not installed, and offers `gh auth login`
-when it is not authenticated. It uses these `gh` commands:
+Releases run in GitHub Actions, where `gh` uses the workflow's own token: `_dev_/release.sh`
+makes the tag and the GitHub release (`gh release view`, `gh release create`), and
+`_dev_/announce-release.sh` reads the release it posts (`gh api repos/langsys/langsys-js-svelte/releases/tags/vX.Y.Z`).
+Nothing is released from a maintainer's machine (`_dev_/PUBLISHING.md`).
 
-1. **Check authentication**:
+Locally, signed in, `gh` serves:
+
+1. **The post a release makes**, without posting it:
 
     ```bash
-    gh auth status
+    bash _dev_/announce-release.sh --dry-run vX.Y.Z
     ```
 
-2. **Create release**, whose body is the version's CHANGELOG section, the install line and the
-   compare link (`bash _dev_/publish.sh --notes X.Y.Z` prints it):
-    ```bash
-    gh release create v1.2.3 \
-      --title "v1.2.3" \
-      --notes "<release body>"
-    ```
+2. **The release test**, `node --test _dev_/release.test.mjs`, which reads back the repository's
+   merge settings and the `npm-publish` environment's deployment rules. GitHub shows the merge
+   settings only to the repository's admins; for anyone else that check is skipped.
 
 ## Security Notes
 

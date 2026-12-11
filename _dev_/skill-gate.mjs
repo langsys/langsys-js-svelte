@@ -32,7 +32,7 @@
  *
  * It also carries the shared Langsys skill preamble word for word (`skill/preamble.md`, this
  * package's copy of langsys-skill's template), states the name and the version package.json holds
- * (the release script stamps the version as it bumps), links only files that exist, links every
+ * (the release stamps both with the version it releases), links only files that exist, links every
  * topic file from SKILL.md, and ships: package.json `files` lists `skill`, and `npm pack` packs it.
  *
  * Each check carries a planted defect it must report, run before the real check, so a checker that

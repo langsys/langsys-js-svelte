@@ -30,8 +30,11 @@
  * confidently-wrong entry is worse than an acknowledged gap, because it stops
  * anyone looking further.
  *
- * Usage: node changelog-coverage.mjs [repoDir] [--strict]
+ * Usage: node changelog-coverage.mjs [repoDir] [--strict] [--through X.Y.Z]
  * Exit:  0 covered (or gaps, without --strict); 1 gaps found with --strict.
+ *
+ * --through X.Y.Z checks only the tags up to that version: for a repository whose
+ * later releases keep their notes elsewhere, such as each version's GitHub release.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -40,6 +43,12 @@ import { join, resolve } from 'node:path';
 
 const repo = resolve(process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : process.cwd());
 const strict = process.argv.includes('--strict');
+const throughAt = process.argv.indexOf('--through');
+const through = throughAt === -1 ? null : process.argv[throughAt + 1];
+if (through !== null && !/^\d+\.\d+\.\d+$/.test(through ?? '')) {
+    console.log('changelog-coverage: --through takes a version, X.Y.Z');
+    process.exit(1);
+}
 
 const changelog = ['CHANGELOG.md', 'CHANGELOG.markdown', 'changelog.md'].map((f) => join(repo, f)).find(existsSync);
 
@@ -81,15 +90,16 @@ const cmp = (a, b) => {
 // check. Verified load-bearing: 16 reported without this boundary, 2 with.
 const earliest = [...documented].sort(cmp)[0];
 
-const missing = tags
-    .map((t) => t.replace(/^v/, ''))
+const checked = tags.map((t) => t.replace(/^v/, '')).filter((v) => through === null || cmp(v, through) <= 0);
+const missing = checked
     .filter((v) => !documented.has(v))
     .filter((v) => !earliest || cmp(v, earliest) > 0)
     .sort(cmp);
 
 const rel = changelog.replace(repo + '/', '');
 if (missing.length === 0) {
-    console.log(`changelog-coverage: all ${tags.length} released tag(s) documented in ${rel}`);
+    const range = through === null ? '' : ` up to ${through}`;
+    console.log(`changelog-coverage: all ${checked.length} released tag(s)${range} documented in ${rel}`);
     process.exit(0);
 }
 

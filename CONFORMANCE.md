@@ -563,8 +563,8 @@ an isolated copy that first passed the unit suite (424/424).
   carries category moves and `inCategory()` (0.7.3), `messagesPreviousCategory` and `<plaintext>`
   among the elements never translated (0.7.4). A 0.x caret holds the minor, so an app reaches 0.7.4
   through `^0.7.1` too; this binding's release makes it the floor.
-- **Two behaviours an app sees change with the core, and the CHANGELOG's unreleased section says
-  what each does and what to do.** A `<Translate>` block or `<Phrase>` holding a `<plaintext>` moves
+- **Two behaviours an app sees change with the core, and the 4.2.0 release's notes say what each
+  does and what to do.** A `<Translate>` block or `<Phrase>` holding a `<plaintext>` moves
   to a new id or key (a block shows its source until the new entry is translated; a phrase keeps
   rendering its earlier key's translation), and a number in a plain placeholder of a translation
   Langsys made into a plural or select is formatted for the locale (`1.234,5` in `de-de`) where it
