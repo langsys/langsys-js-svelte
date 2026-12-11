@@ -10,6 +10,10 @@ on:
 jobs:
     check:
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            # The run's start, for the Duration line of the post the dry run below prints.
+            actions: read
         steps:
             - uses: actions/checkout@v5
 

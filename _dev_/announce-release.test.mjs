@@ -7,7 +7,8 @@
  * network.
  *
  * The step runs only in a real release, where a failed post is a warning nobody is waiting for, so
- * these cases stand in for that run: the message Mattermost receives, notes no character of which can
+ * these cases stand in for that run: the message Mattermost receives, laid out as the Langsys API's
+ * deploy notice, with the run's duration read from a stand-in run, notes no character of which can
  * break the payload or the shell or notify the channel, the cut at 3,000 code points, a release body
  * larger than Linux lets one variable or argument be and bodies a regular expression would take
  * seconds over, the bounded wait for npm and the bounded post, the notice of a failed release, a
@@ -121,7 +122,8 @@ if [ "$FAKE_NPM_AFTER" != never ] && [ "$n" -gt "$FAKE_NPM_AFTER" ]; then echo "
 echo "npm error 404" >&2; exit 1`
     );
     // gh: releases of ${REPO} in the REST shape. The latest is v4.1.0; v5.0.0's body is GitHub's
-    // largest; v4.3.0's notes hold workflow commands; v4.0.9 is a tag with no release.
+    // largest; v4.3.0's notes hold workflow commands; v4.0.9 is a tag with no release. A run reads as
+    // started at FAKE_RUN_STARTED, when that is set.
     const release = (tag, body) => ({
         tag_name: tag,
         body,
@@ -148,6 +150,9 @@ case "$*" in
         file="${work}/tags-\${2##*/}.json"
         [ -f "$file" ] && cat "$file" || { echo "HTTP 404" >&2; exit 1; } ;;
     "api repos/${REPO}/git/ref/tags/v4.0.9") echo '{"ref":"refs/tags/v4.0.9"}' ;;
+    "api repos/${REPO}/actions/runs/"*)
+        [ -n "\${FAKE_RUN_STARTED:-}" ] || { echo "HTTP 404" >&2; exit 1; }
+        printf '{"id":%s,"status":"in_progress","run_started_at":"%s"}\\n' "\${2##*/}" "$FAKE_RUN_STARTED" ;;
     *) echo "HTTP 404" >&2; exit 1 ;;
 esac`
     );
@@ -223,6 +228,10 @@ function run(env, args = []) {
     });
 }
 
+const RUN = { GITHUB_RUN_ID: '12345678' };
+/** run_started_at for a run started the given seconds ago, as GitHub writes it. */
+const startedAgo = (seconds) => new Date(Date.now() - seconds * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+
 const SECRETS = () => ({
     MATTERMOST_BASE_URL: baseUrl,
     MATTERMOST_BOT_TOKEN: TOKEN,
@@ -264,13 +273,18 @@ function linkedBy(post) {
     });
 }
 
-/** The message: its first line, the links on the next, then a blank line and the notes, if any. */
-function expected(version, notes, { tag = `v${version}` } = {}) {
+/**
+ * The message, laid out as the Langsys API's deploy notice: the heading, the facts, then a blank line,
+ * "**Changes:**" and the notes, if any. The Duration line only for a run whose start was read.
+ */
+function expected(version, notes, { tag = `v${version}`, duration } = {}) {
     return (
-        `**${PACKAGE} ${version}** released\n` +
-        `[npm](https://www.npmjs.com/package/${PACKAGE}/v/${version}) · ` +
-        `[Release notes](https://github.com/${REPO}/releases/tag/${tag})` +
-        (notes ? `\n\n${notes}` : '')
+        `##### ${PACKAGE} - :rocket: Release v${version} successful\n` +
+        `\`Version\` ${version}\n` +
+        `\`Registry\` [npm](https://www.npmjs.com/package/${PACKAGE}/v/${version})\n` +
+        `\`Release notes\` [GitHub](https://github.com/${REPO}/releases/tag/${tag})` +
+        (duration === undefined ? '' : `\n\`Duration\` ${duration}s`) +
+        (notes ? `\n\n**Changes:**\n${notes}` : '')
     );
 }
 
@@ -307,6 +321,38 @@ test('posts the release to Mattermost as the bot, once npm lists it', async () =
         'view langsys-js-svelte@4.2.0 version --prefer-online --fetch-retries=0 --fetch-timeout=20000 --registry=https://registry.npmjs.org/',
     ]);
     keepsSecrets(result);
+});
+
+/** The seconds a post's Duration line gives, held to the run's start and how long the run took. */
+function duration(sent, ago, result) {
+    const seconds = Number(/\n`Duration` (\d+)s(?:\n|$)/.exec(sent)?.[1]);
+    assert.ok(seconds >= ago && seconds <= ago + Math.ceil(result.ms / 1000) + 1, `${seconds}s for a run started ${ago}s before a ${result.ms} ms post`);
+    return seconds;
+}
+
+test("the Duration line gives the whole seconds since the run's start, and is left out when that can't be read", async () => {
+    const timed = await post({}, { ...RUN, FAKE_RUN_STARTED: startedAgo(95) });
+    const sent = message(timed);
+    assert.equal(sent, expected('4.2.0', NOTES.trimEnd(), { duration: duration(sent, 95, timed) }));
+    assert.deepEqual(timed.gh, [`api repos/${REPO}/releases/tags/v4.2.0`, `api repos/${REPO}/actions/runs/12345678`]);
+    keepsSecrets(timed);
+    // GitHub can't find the run: posted without the line.
+    const unread = await post({}, RUN);
+    assert.equal(message(unread), expected('4.2.0', NOTES.trimEnd()));
+    assert.deepEqual(unread.gh, [`api repos/${REPO}/releases/tags/v4.2.0`, `api repos/${REPO}/actions/runs/12345678`]);
+    // A failure notice, with and without its version.
+    const failed = await report(['release', 'v4.2.0'], { FAKE_RUN_STARTED: startedAgo(200) });
+    const notice = message(failed);
+    assert.equal(notice, failure('4.2.0', 'release', { duration: duration(notice, 200, failed) }));
+    const early = message(await report(['ci'], { FAKE_RUN_STARTED: startedAgo(40) }));
+    assert.match(early, /^##### langsys-js-svelte - :rotating_light: Release failed\n`Failed at` ci\n`Run` .*\n`Duration` \d+s$/);
+    // A dry run reads its own run's start; outside GitHub, with no run, it reads none.
+    const dryTimed = await run({ ...FLAGS, ...RUN, FAKE_RUN_STARTED: startedAgo(12) }, ['--dry-run', 'v4.1.0']);
+    const shown = dry(dryTimed.stdout).post.message;
+    assert.equal(shown, expected('4.1.0', 'Category moves.', { duration: duration(shown, 12, dryTimed) }));
+    const local = await run({ ...FLAGS, FAKE_RUN_STARTED: startedAgo(12) }, ['--dry-run', 'v4.1.0']);
+    assert.equal(dry(local.stdout).post.message, expected('4.1.0', 'Category moves.'));
+    assert.deepEqual(local.gh, [`api repos/${REPO}/releases/tags/v4.1.0`]);
 });
 
 test('control: the stand-in refuses a post the rule does not describe', async () => {
@@ -399,10 +445,15 @@ test('nor can they with the @ or a letter written as an HTML character reference
     assert.equal(message(await post({ body: long })), expected('4.2.0', `&#0000000064;${ZWSP}channel`));
 });
 
-test('empty notes leave the post ending at the links', async () => {
+test('empty notes leave the post ending at its last fact, with no Changes line', async () => {
     for (const body of ['', null, '\r\n\n  \n']) {
-        assert.equal(message(await post({ body })), expected('4.2.0', ''), JSON.stringify(body));
+        const sent = message(await post({ body }));
+        assert.equal(sent, expected('4.2.0', ''), JSON.stringify(body));
+        assert.ok(sent.endsWith('/releases/tag/v4.2.0)'), sent);
     }
+    // With the run's start read, it ends at the Duration line.
+    const timed = message(await post({ body: '' }, { ...RUN, FAKE_RUN_STARTED: startedAgo(30) }));
+    assert.match(timed, /\n`Duration` \d+s$/);
 });
 
 test('notes over 3,000 code points are cut at 3,000 with …', async () => {
@@ -431,19 +482,23 @@ test('a cut leaves the links above the notes rendering as links, whatever block 
         assert.ok(sent.endsWith('…'), where);
         assert.deepEqual(linkedBy(sent), BOTH, where);
     }
-    // Control: the same post with the links below the notes, which a fence at the margin the cut
-    // leaves open then holds in CommonMark: cut inside it, or just after its closing fence, which the
-    // … turns into a line that closes nothing. (marked shows a fence left open at the end of a post as
-    // plain text; in a list item, the margin links end the item and its block wherever they stand.)
+    // Control: the same post with the Registry and Release notes lines below the notes, which a fence
+    // at the margin the cut leaves open then holds in CommonMark: cut inside it, or just after its
+    // closing fence, which the … turns into a line that closes nothing. (marked shows a fence left open
+    // at the end of a post as plain text; in a list item, the margin links end the item and its block
+    // wherever they stand.)
     const fence = 'Intro.\n\n```ts\ncode\n```';
     const afterFence = 'x'.repeat(3000 - fence.length) + fence + '\n\nMore. ' + 'y'.repeat(200);
     const sentAfterFence = message(await post({ body: afterFence }));
     assert.ok(sentAfterFence.endsWith('```…'));
     assert.deepEqual(linkedBy(sentAfterFence), BOTH);
-    const [title, links] = expected('4.2.0', '').split('\n');
+    const facts = expected('4.2.0', '').split('\n');
+    const links = facts.filter((line) => /^`(Registry|Release notes)` /.test(line));
+    assert.equal(links.length, 2);
+    const above = facts.filter((line) => !links.includes(line)).join('\n');
     for (const body of [cases[0][1], afterFence]) {
         const notes = [...body].slice(0, 3000).join('') + '…';
-        assert.deepEqual(linkedBy(`${title}\n${notes}\n\n${links}`), ['marked fork'], body.slice(-40));
+        assert.deepEqual(linkedBy(`${above}\n\n**Changes:**\n${notes}\n\n${links.join('\n')}`), ['marked fork'], body.slice(-40));
     }
 });
 
@@ -581,9 +636,13 @@ test('without a tag, or for a tag with no release and no tag behind it, it warns
     assert.match(unknown.stdout, /^::warning::.*: no release v9\.9\.9 in langsys\/langsys-js-svelte$/m);
 });
 
-const RUN = { GITHUB_RUN_ID: '12345678' };
-const failure = (version, job) =>
-    `**${PACKAGE}${version ? ` ${version}` : ''}** release failed\n` + `[Run](https://github.com/${REPO}/actions/runs/12345678) · failed in ${job}`;
+/** The failure notice, as the deploy notice lays out a failed deploy. */
+const failure = (version, job, { run = '12345678', duration } = {}) =>
+    `##### ${PACKAGE} - :rotating_light: Release ${version ? `v${version} ` : ''}failed\n` +
+    (version ? `\`Version\` ${version}\n` : '') +
+    `\`Failed at\` ${job}\n` +
+    `\`Run\` [${run}](https://github.com/${REPO}/actions/runs/${run})` +
+    (duration === undefined ? '' : `\n\`Duration\` ${duration}s`);
 
 /** The failure notice's run, as publish.yml's report-failure job makes it. */
 async function report(args, env = {}) {
@@ -597,8 +656,9 @@ test("a failed release is reported with its version once known, its run's page a
     assert.equal(versioned.code, 0);
     assert.equal(message(versioned), failure('4.2.0', 'release'));
     assert.match(versioned.stdout, /^Reported the failed release of langsys-js-svelte in Langsys Logs\.$/m);
-    // Nothing to read first: no release, and no version npm must list.
-    assert.deepEqual(versioned.gh, []);
+    // Nothing to read first but the run's start: no release, and no version npm must list. The
+    // stand-in has no start for it, so the Duration line is left out.
+    assert.deepEqual(versioned.gh, [`api repos/${REPO}/actions/runs/12345678`]);
     assert.deepEqual(versioned.npm, []);
     keepsSecrets(versioned);
     const early = await report(['ci']);
@@ -687,7 +747,7 @@ test('--dry-run --failed prints the failure notice and posts nothing', async () 
     assert.deepEqual(shown.post, { channel_id: '<MATTERMOST_BOT_CHANNEL_ID>', message: failure('4.2.0', 'release') });
     assert.equal(shown.secrets, 'The Mattermost secrets are available to this run.');
     assert.equal(received.length, 0);
-    assert.deepEqual(result.gh, []);
+    assert.deepEqual(result.gh, [`api repos/${REPO}/actions/runs/12345678`]);
 });
 
 test('--dry-run of notes holding workflow commands prints them inside the stop markers', async () => {
@@ -783,6 +843,38 @@ test('publish.yml reports a failed release, from its CI to its GitHub release, u
     assert.match(step, /^ +JOB: \$\{\{ needs\.ci\.result == 'failure' && 'ci' \|\| 'release' \}\}$/m);
     assert.match(step, /^ +TAG: \$\{\{ needs\.release\.outputs\.tag \}\}$/m);
     handsValues(step);
+});
+
+/** A job's GITHUB_TOKEN permissions, as its header names them. */
+function permissions(header) {
+    const block = /^ {8}permissions:\n((?: {12}.*\n?)*)/m.exec(`${header}\n`);
+    assert.ok(block, header);
+    return Object.fromEntries([...block[1].matchAll(/^ {12}([\w-]+): (read|write|none)$/gm)].map(([, scope, level]) => [scope, level]));
+}
+
+test("every job that posts or prints a post may read the run's start, and the CI caller grants what ci.yml asks", () => {
+    const publish = jobs('publish.yml');
+    for (const name of ['release', 'report-failure', 'announce-dry-run']) {
+        assert.equal(permissions(publish[name].header).actions, 'read', name);
+    }
+    const ci = jobs('ci.yml');
+    assert.equal(permissions(ci.check.header).actions, 'read');
+    // A called workflow's job asking for more than its caller grants fails the whole run at its start,
+    // the release's included.
+    const granted = permissions(publish.ci.header);
+    const rank = { none: 0, read: 1, write: 2 };
+    for (const [name, job] of Object.entries(ci)) {
+        if (!/^ {8}permissions:$/m.test(job.header)) continue;
+        for (const [scope, level] of Object.entries(permissions(job.header))) {
+            assert.ok(
+                rank[granted[scope] ?? 'none'] >= rank[level],
+                `ci.yml's ${name} asks for ${scope}: ${level}, and publish.yml's ci job grants ${granted[scope] ?? 'none'}`
+            );
+        }
+    }
+    // The steps that post hand gh the workflow's token.
+    const notice = publish['report-failure'].steps.find((step) => /announce-release\.sh --failed/.test(step));
+    assert.match(notice, /^ +GH_TOKEN: \$\{\{ github\.token \}\}$/m);
 });
 
 test('ci.yml runs this test and the dry run on the latest release', () => {

@@ -2,7 +2,8 @@
  * _dev_/release.sh, the release publish.yml makes of every push to main (spec REL-2): the version, tag
  * and notes it plans from git histories built here, its directive lines and their marker read as the
  * Langsys API's deploy-server.sh reads them (its _directive_lines and _bump_marker), with the refusals
- * a deploy does not make; the version
+ * a deploy does not make; a merge read through its pull request, whose description GitHub writes into
+ * the merge commit wrapped at 72 columns, against a stand-in GitHub that answers the lookup; the version
  * stamped into the build; the publish, the tag and the GitHub release against stand-ins for `npm` and
  * `gh`, re-runs included; a pull request's dry run; whether HEAD withholds its release, for the
  * failure notice; and the release workflow's wiring. `node --test _dev_/release.test.mjs` (CI's
@@ -67,16 +68,33 @@ case "$1" in
     *) exit 1 ;;
 esac`
     );
-    // gh: `release view` finds the releases in FAKE_GH_RELEASES; `release create` succeeds; every call
-    // logged.
+    // gh: `release view` finds the releases in FAKE_GH_RELEASES; `release create` succeeds; the
+    // pull-request lookup of a commit answers with the pull requests FAKE_GH_PULLS (a JSON file,
+    // sha → list) names for it, an error where it names "error" (an empty list printed, then exit 1,
+    // so only the exit status tells the failure), and [] for any other commit; every other request
+    // is refused. Every call logged.
     stub(
         'gh',
         `printf 'gh %s\\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
     "release view") case " $FAKE_GH_RELEASES " in *" $3 "*) exit 0 ;; *) echo "release not found" >&2; exit 1 ;; esac ;;
     "release create") exit 0 ;;
-    *) exit 1 ;;
-esac`
+esac
+case "$1 $#" in
+    "api 2")
+        case $2 in
+            repos/*/*/commits/*/pulls\\?per_page=100)
+                sha=\${2#repos/*/*/commits/}
+                sha=\${sha%%/pulls*}
+                answer=$(jq -c --arg sha "$sha" '.[$sha] // []' "\${FAKE_GH_PULLS:-/dev/null}" 2>/dev/null) || answer='[]'
+                [ -n "$answer" ] || answer='[]'
+                [ "$answer" != '"error"' ] || { echo '[]'; echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }
+                printf '%s\\n' "$answer"
+                exit 0 ;;
+        esac ;;
+esac
+echo "the stand-in answers no such request: $*" >&2
+exit 1`
     );
 });
 
@@ -102,6 +120,8 @@ class History {
     constructor({ withScript = true } = {}) {
         this.dir = mkdtempSync(join(work, 'repo-'));
         this.time = 1_765_000_000;
+        // What the stand-in GitHub lists for each commit's pull-request lookup.
+        this.pulls = {};
         git(this.dir, ['init', '-q', '-b', 'main']);
         writeFileSync(join(this.dir, 'package.json'), JSON.stringify({ name: 'langsys-js-svelte', version: '0.0.0' }));
         if (withScript) this.commit('Add the release script', { file: '_dev_/release.sh' });
@@ -137,7 +157,34 @@ class History {
 
     merge(name, message) {
         this.time += 60;
-        git(this.dir, ['merge', '-q', '--no-ff', '-m', message, name], undefined, this.time);
+        git(this.dir, ['merge', '-q', '--no-ff', '--cleanup=verbatim', '-m', message, name], undefined, this.time);
+        return this;
+    }
+
+    /**
+     * Merges the branch as GitHub merges a pull request: titled as it is, its description below,
+     * wrapped at 72 columns; GitHub then lists the pull request, merged as that commit, for the merge
+     * and for each commit the branch brought.
+     */
+    mergePullRequest(name, title, description, { number = 7 } = {}) {
+        const brought = git(this.dir, ['rev-list', `HEAD..${name}`])
+            .split('\n')
+            .filter(Boolean);
+        this.merge(name, `${title} (#${number})\n\n${wrap(description)}`);
+        for (const sha of [this.head, ...brought]) this.pullRequest(description, { sha, mergedAs: this.head, number });
+        return this;
+    }
+
+    /** GitHub lists a pull request for the commit: merged as mergedAs, or not merged. */
+    pullRequest(description, { sha = this.head, mergedAs = sha, merged = true, number = 7 } = {}) {
+        if (!Array.isArray(this.pulls[sha])) this.pulls[sha] = [];
+        this.pulls[sha].push({ number, merged_at: merged ? '2026-12-11T17:18:38Z' : null, merge_commit_sha: mergedAs, body: description });
+        return this;
+    }
+
+    /** The commit's pull-request lookup answers with an error. */
+    lookupFails(sha = this.head) {
+        this.pulls[sha] = 'error';
         return this;
     }
 
@@ -155,8 +202,10 @@ class History {
         const output = join(work, `output-${id}`);
         const summary = join(work, `summary-${id}.md`);
         const log = join(work, `log-${id}`);
+        const pulls = join(work, `pulls-${id}.json`);
         writeFileSync(output, '');
         writeFileSync(log, '');
+        writeFileSync(pulls, JSON.stringify(this.pulls));
         const result = spawnSync('bash', [script, command, ...args], {
             cwd: this.dir,
             encoding: 'utf8',
@@ -168,6 +217,7 @@ class History {
                 GITHUB_OUTPUT: output,
                 RELEASE_SUMMARY: summary,
                 FAKE_LOG: log,
+                FAKE_GH_PULLS: pulls,
                 FAKE_NPM_LISTED: '',
                 ...env,
             },
@@ -206,6 +256,37 @@ class History {
         return { code: result.status, stdout: result.stdout, stderr: result.stderr, log: lines(log) };
     }
 }
+
+/**
+ * The text as GitHub writes a pull request's description into its merge commit: carriage returns
+ * dropped, and every line longer than 72 columns broken at its spaces, as many words to a line as fit,
+ * the lines a break makes without the line's indentation.
+ */
+function wrap(text, width = 72) {
+    return text
+        .replace(/\r/g, '')
+        .split('\n')
+        .flatMap((line) => {
+            if (line.length <= width) return [line];
+            const indent = line.match(/^\s*/)[0];
+            const words = line.slice(indent.length).split(' ');
+            const wrapped = [];
+            let current = indent + words.shift();
+            for (const word of words) {
+                if (`${current} ${word}`.length > width) {
+                    wrapped.push(current);
+                    current = word;
+                } else current += ` ${word}`;
+            }
+            wrapped.push(current);
+            return wrapped;
+        })
+        .join('\n');
+}
+
+/** The pull-request lookup of a commit, as the run asks for it. */
+const lookup = (sha) => `gh api repos/{owner}/{repo}/commits/${sha}/pulls?per_page=100`;
+const NPM_VERSIONS = 'npm view langsys-js-svelte versions --json --prefer-online --fetch-retries=0 --fetch-timeout=20000';
 
 /** The run plans a release of the version. */
 function releases(plan, version) {
@@ -373,8 +454,8 @@ test('a HEAD that already carries its tag is that version again, and a re-run pu
     h.commit('Add moves\n\n[bump:minor]').tag('v1.0.1');
     const plan = h.plan([], { FAKE_NPM_LISTED: '1.0.0 1.0.1' });
     releases(plan, '1.0.1');
-    // Without the checks: npm already lists it.
-    assert.deepEqual(plan.log, []);
+    // Without the checks: npm already lists it. HEAD is read for its notes and its notification.
+    assert.deepEqual(plan.log, [lookup(h.head), NPM_VERSIONS]);
     assert.equal(plan.notes, '- Add moves\n');
     // The announcement follows the plan, so it goes out once more.
     assert.equal(plan.notify, 'yes');
@@ -550,6 +631,242 @@ test("a pull request's dry run plans its merge from its title and description", 
     fails(h.plan(['--pull-request'], { GITHUB_EVENT_PATH: event }), /^::error::\[bump:minro\] is no version marker/m);
 });
 
+// A pull request's description as GitHub's wrap breaks it: a line of 200 columns, a nested bullet
+// longer than 72, and a sentence naming [bump:none] that the wrap leaves alone on a line.
+const NAMES_NONE = 'The marker that holds a release back goes on a line of its own, as in [bump:none]';
+const NAMES_MAJOR = 'A breaking change gets the marker on a line of its own, never in prose: [bump:major]';
+const DESCRIPTION = [
+    "### What's new",
+    '',
+    `- **Moves.** ${'A category move keeps every phrase it holds, and the catalog follows it. '.repeat(3).trim()}`,
+    '  - A nested bullet that runs past seventy-two columns, which the wrap breaks and unindents.',
+    '',
+    NAMES_NONE,
+    '',
+    '[deploy_summary]',
+].join('\n');
+const NOTES = DESCRIPTION.replace('\n\n[deploy_summary]', '\n');
+
+/** v4.1.0, then a branch with one commit merged as a pull request with the description. */
+const mergedPullRequest = (description = DESCRIPTION) =>
+    released41().branch('moves').commit('Add moves').checkout('main').mergePullRequest('moves', 'Release server message moves', description);
+
+test("GitHub's wrap of the merge commit: the run reads the pull request's description as written", () => {
+    // The vector holds what it says: the merge commit's body has the wrapped lines.
+    const body = wrap(DESCRIPTION).split('\n');
+    assert.ok(body.includes('[bump:none]'), body.join('\n'));
+    assert.ok(DESCRIPTION.split('\n').some((line) => line.length >= 200));
+    assert.ok(body.every((line) => line.length <= 72));
+
+    const h = mergedPullRequest();
+    const plan = h.plan();
+    // The sentence's [bump:none] is no directive line of the description: a patch, with the notes whole.
+    releases(plan, '4.1.1');
+    assert.equal(plan.notes, NOTES);
+    // Only HEAD is looked up: the branch's commit holds no directive line.
+    assert.deepEqual(plan.log, [lookup(h.head), NPM_VERSIONS]);
+
+    // The dry run reads the same description from the event, and gives the same.
+    const event = join(work, 'wrap-event.json');
+    writeFileSync(event, JSON.stringify({ pull_request: { title: 'Release server message moves', body: DESCRIPTION } }));
+    const dry = released41()
+        .branch('moves')
+        .commit('Add moves')
+        .checkout('main')
+        .merge('moves', 'Merge abc123 into def456')
+        .plan(['--pull-request'], { GITHUB_EVENT_PATH: event });
+    releases(dry, '4.1.1');
+    assert.equal(dry.notes, NOTES);
+
+    // An earlier merge since the last tag, under a HEAD with no version marker: the sentence's
+    // [bump:major], alone on a line of the merge commit, gives a patch too.
+    const earlier = released41().branch('rework').commit('Rework the client').checkout('main');
+    earlier.mergePullRequest('rework', 'Rework the client', `The rework.\n\n${NAMES_MAJOR}\n\n[deploy_summary]`, { number: 8 });
+    assert.ok(wrap(NAMES_MAJOR).split('\n').includes('[bump:major]'));
+    const merge = earlier.head;
+    earlier.commit('Fix the docs');
+    const after = earlier.plan();
+    releases(after, '4.1.1');
+    assert.deepEqual(after.log, [lookup(merge), NPM_VERSIONS]);
+
+    // GitHub writes CRLF line ends into a description typed in its editor: the notes hold none.
+    const crlf = mergedPullRequest(DESCRIPTION.replace(/\n/g, '\r\n')).plan();
+    releases(crlf, '4.1.1');
+    assert.equal(crlf.notes, NOTES);
+});
+
+test("control: a run that reads the merge commit's body as it is fails the wrap vector", () => {
+    const raw = join(work, 'release-raw-body.sh');
+    const source = readFileSync(SCRIPT, 'utf8');
+    const changed = source.replace('    if [ -n "$marks" ]; then\n        found=', '    if false; then\n        found=');
+    assert.notEqual(changed, source);
+    writeFileSync(raw, changed);
+    const plan = mergedPullRequest().plan([], {}, raw);
+    assert.equal(plan.release, 'no', plan.stdout);
+});
+
+test('a description edited after the merge fails the run on HEAD, and is read from its body on an earlier merge', () => {
+    const edited = DESCRIPTION.replace('keeps every phrase', 'keeps each phrase');
+    const h = mergedPullRequest();
+    h.pulls[h.head][0].body = edited;
+    const plan = h.plan();
+    fails(
+        plan,
+        /^::error::the description of the pull request that merged HEAD was edited after the merge, so neither it nor the merge commit, which holds it wrapped, is the text merged: put the description back as it was merged, then re-run this run$/m
+    );
+    // Nothing read past HEAD: npm is never asked.
+    assert.deepEqual(plan.log, [lookup(h.head)]);
+
+    // An earlier merge, under a HEAD with no version marker, is read as its body: there the wrap left
+    // the sentence's [bump:major] alone on a line, so it gives a major.
+    const earlier = released41().branch('rework').commit('Rework the client').checkout('main');
+    earlier.mergePullRequest('rework', 'Rework the client', `The rework.\n\n${NAMES_MAJOR}`, { number: 8 });
+    earlier.pulls[earlier.head][0].body = `The rework, edited.\n\n${NAMES_MAJOR}`;
+    releases(earlier.commit('Fix the docs').plan(), '5.0.0');
+
+    // Changed in whitespace alone, so that a marker named in a sentence stands on a line of its own:
+    // the description is read, its notes hold that line, and the marker doesn't count.
+    const prose = DESCRIPTION.replace(NAMES_NONE, `${NAMES_NONE}\n\nWrite [bump:minor] in a sentence, and it is no marker.`);
+    const spaced = prose.replace(' [bump:minor] ', '\n[bump:minor]\n');
+    const moved = mergedPullRequest(prose);
+    moved.pulls[moved.head][0].body = spaced;
+    const read = moved.plan();
+    releases(read, '4.1.1');
+    assert.equal(read.notes, spaced.replace('\n\n[deploy_summary]', '\n'));
+});
+
+test('control: a run that reads the description without comparing it with the body fails the edited-description vector', () => {
+    const trusting = join(work, 'release-no-comparison.sh');
+    const source = readFileSync(SCRIPT, 'utf8');
+    const changed = source.replace(/^( +)if \[ "\$\(printf '%s' "\$description" \| tr -d ' \\t\\r\\n'\)" = .*; then$/m, '$1if true; then');
+    assert.notEqual(changed, source);
+    writeFileSync(trusting, changed);
+    const h = mergedPullRequest();
+    h.pulls[h.head][0].body = DESCRIPTION.replace('keeps every phrase', 'keeps each phrase');
+    releases(h.plan([], {}, trusting), '4.1.1');
+});
+
+test("a commit no pull request merged, and one on a pull request's branch, are read as their body", () => {
+    // The branch's commit names [bump:major] on a line of its own; GitHub lists the pull request
+    // for it too, merged as another commit, whose description has the same words in a sentence.
+    const h = released41().branch('rework').commit('Rework the client\n\nThe client is new:\n[bump:major]\nand breaks every app.');
+    const commit = h.head;
+    h.checkout('main').mergePullRequest('rework', 'Rework the client', 'The client is new: [bump:major] and breaks every app.', { number: 9 });
+    const merge = h.head;
+    h.commit('Fix the docs');
+    const plan = h.plan();
+    releases(plan, '5.0.0');
+    // The merge's body holds no directive line, so it is never looked up.
+    assert.deepEqual(plan.log, [lookup(commit), NPM_VERSIONS]);
+    assert.notEqual(merge, commit);
+    // A pull request listed as merged as the commit, but not merged (an open one's test merge): its
+    // description is never read.
+    const open = released41().commit('Fix\n\nThe fix.\n[bump:minor]');
+    open.pullRequest('The fix. [bump:minor]', { merged: false });
+    releases(open.plan(), '4.2.0');
+    // No pull request: the body.
+    releases(released41().commit('Fix\n\n[bump:minor]').plan(), '4.2.0');
+});
+
+test('only a commit whose body holds a directive line is looked up; its subject line is read as it is', () => {
+    const h = released41().commit('Add moves').commit('[bump:minor]').commit('Fix\n\nIn a sentence, [bump:major] is no marker.');
+    const plan = h.plan();
+    releases(plan, '4.2.0');
+    assert.deepEqual(plan.log, [NPM_VERSIONS]);
+    // A direct push whose subject is [bump:none] releases nothing, and looks nothing up.
+    const held = released41().commit('[bump:none]').plan();
+    assert.equal(held.code, 0, held.stdout);
+    assert.equal(held.release, 'no');
+    assert.deepEqual(held.log, []);
+    // A subject line of one line: a marker on the next line, with no blank line between, is in the
+    // body, and counts.
+    releases(released41().commit('Add moves\n[bump:minor]').plan(), '4.2.0');
+    // In the workflow, the repository is the run's own.
+    const named = released41().commit('Add moves\n\n[bump:minor]');
+    assert.deepEqual(named.plan([], { GITHUB_REPOSITORY: 'langsys/langsys-js-svelte' }).log, [
+        `gh api repos/langsys/langsys-js-svelte/commits/${named.head}/pulls?per_page=100`,
+        NPM_VERSIONS,
+    ]);
+});
+
+test('a lookup that fails fails the run, wherever the commit is read, and the failure notice is still posted', () => {
+    const head = mergedPullRequest().lookupFails();
+    fails(head.plan(), /^::error::the pull request that merged HEAD could not be looked up$/m);
+    // An earlier merge, read for the version.
+    const earlier = released41().branch('rework').commit('Rework the client').checkout('main');
+    earlier.mergePullRequest('rework', 'Rework the client', 'The rework.\n\n[bump:minor]', { number: 8 });
+    const merge = earlier.head;
+    earlier.lookupFails().commit('Fix the docs');
+    fails(earlier.plan(), new RegExp(`^::error::the pull request that merged commit ${merge} could not be looked up$`, 'm'));
+    // A commit read for the subject list.
+    const listed = released41().commit('Tidy\n\n[skip changelog]').lookupFails().commit('Ship\n\n[version:4.2.0]');
+    fails(listed.plan(), /could not be looked up$/m);
+    // The failure notice: withholds nothing.
+    const result = mergedPullRequest(`${DESCRIPTION}\n[bump:none]`).lookupFails().plan([], {}, SCRIPT, 'held');
+    assert.equal(result.held, 'no');
+    assert.match(result.stdout, /^::warning::the pull request that merged HEAD could not be looked up, so the failure is reported$/m);
+});
+
+test("held reads HEAD's pull request too: only its own [bump:none] line withholds the failure notice", () => {
+    // The wrap's [bump:none], from a sentence: reported.
+    assert.equal(mergedPullRequest().held(), 'no');
+    assert.equal(mergedPullRequest(`${DESCRIPTION}\n[bump:none]`).held(), 'yes');
+    // A description edited after the merge withholds nothing.
+    const edited = mergedPullRequest(`${DESCRIPTION}\n[bump:none]`);
+    edited.pulls[edited.head][0].body = `${DESCRIPTION.replace('keeps every phrase', 'keeps each phrase')}\n[bump:none]`;
+    const result = edited.plan([], {}, SCRIPT, 'held');
+    assert.equal(result.held, 'no');
+    assert.match(result.stdout, /^::warning::the description of the pull request that merged HEAD was edited after the merge, so the failure is reported$/m);
+});
+
+test('a directive line inside a fenced code block counts', () => {
+    releases(released41().commit('Add moves\n\nRun it as:\n\n```\n[bump:minor]\n```').plan(), '4.2.0');
+});
+
+test("the dry run fails a description whose directive line is longer than 72 characters, and reads earlier merges' pull requests", () => {
+    const event = join(work, 'long-event.json');
+    const dryRun = (body, h = released41().branch('moves').commit('Add moves').checkout('main').merge('moves', 'Merge abc123 into def456')) => {
+        writeFileSync(event, JSON.stringify({ pull_request: { title: 'Add moves', body } }));
+        return h.plan(['--pull-request'], { GITHUB_EVENT_PATH: event });
+    };
+    const long = '[deploy_summary]  [skip notification]  [notify]  [bump:minor]   [skip changelog]';
+    assert.equal(long.length, 80);
+    fails(
+        dryRun(`Moves.\n\n${long}`),
+        new RegExp(
+            `^::error::a directive line of the description is 80 characters long, and GitHub writes the description into the merge commit wrapped at 72 columns, which splits it: ${long.replace(/[[\]]/g, '\\$&')}$`,
+            'm'
+        )
+    );
+    const fits = '[deploy_summary]   [skip notification]   [notify]   [bump:minor]        ';
+    assert.equal(fits.length, 72);
+    releases(dryRun(`Moves.\n\n${fits}`), '4.2.0');
+    // A sentence longer than 72 columns is no directive line, and passes.
+    releases(dryRun(`Moves. ${'A long sentence. '.repeat(10)}`), '4.1.1');
+
+    // An earlier merge since the last tag is read through its pull request, as the merge's run will.
+    const h = released41().branch('rework').commit('Rework the client').checkout('main');
+    h.mergePullRequest('rework', 'Rework the client', `The rework.\n\n${NAMES_MAJOR}`, { number: 8 });
+    const merge = h.head;
+    h.branch('moves').commit('Add moves').checkout('main').merge('moves', 'Merge abc123 into def456');
+    const dry = dryRun('Moves.', h);
+    releases(dry, '4.1.1');
+    assert.deepEqual(dry.log, [lookup(merge), NPM_VERSIONS]);
+});
+
+test('a re-run never publishes a version npm lacks below one it lists', () => {
+    // v1.0.1 pushed by hand onto a commit after v1.1.0 was released from another.
+    const h = new History().commit('Fix').tag('v1.0.0').commit('Add moves').tag('v1.1.0').commit('Fix the docs').tag('v1.0.1');
+    const plan = h.plan([], { FAKE_NPM_LISTED: '1.0.0 1.1.0' });
+    fails(plan, /^::error::v1\.0\.1 is on HEAD, and npm lacks 1\.0\.1 but lists 1\.1\.0: a re-run never publishes a version below one npm lists$/m);
+    assert.deepEqual(plan.log, [NPM_VERSIONS]);
+    // Listed: a re-run of what npm has, which publishes nothing.
+    releases(h.plan([], { FAKE_NPM_LISTED: '1.0.0 1.0.1 1.1.0' }), '1.0.1');
+    // Above every version npm lists: published.
+    releases(new History().commit('Fix').tag('v1.0.0').commit('Fix the docs').tag('v1.0.1').plan([], { FAKE_NPM_LISTED: '1.0.0' }), '1.0.1');
+    fails(h.plan([], { FAKE_NPM_DOWN: '1' }), /^::error::npm's versions of langsys-js-svelte could not be read$/m);
+});
+
 test("stamp writes the version into package.json and the skill's frontmatter, and nothing else", () => {
     const dir = mkdtempSync(join(work, 'stamp-'));
     writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'langsys-js-svelte', version: '0.0.0' }, null, 4)}\n`);
@@ -654,6 +971,16 @@ test('publish.yml releases each push to main after the CI it calls, one run at a
     assert.doesNotMatch(dry.header, /environment:|id-token|contents: write/);
     assert.match(dry.steps[0], /^ +fetch-depth: 0$/m);
     assert.match(dry.steps.at(-1), /run: bash _dev_\/release\.sh plan --pull-request$/m);
+
+    // Every job that reads a commit through its pull request may read pull requests, and hands gh
+    // the workflow's token on the step that reads it: a lookup refused fails the run.
+    const reading = Object.entries(all).filter(([, job]) => job.steps.some((step) => /run: bash _dev_\/release\.sh (plan|held)\b/.test(step)));
+    assert.deepEqual(reading.map(([name]) => name).sort(), ['release', 'release-dry-run', 'report-failure']);
+    for (const [name, job] of reading) {
+        assert.match(job.header, /^ {8}permissions:\n(?: {12}.*\n)*? {12}pull-requests: read$/m, name);
+        const step = job.steps.find((step) => /run: bash _dev_\/release\.sh (plan|held)\b/.test(step));
+        assert.match(step, /^ +GH_TOKEN: \$\{\{ github\.token \}\}$/m, `${name}: ${step}`);
+    }
 
     // A manual run runs dry runs only: every job that publishes or tags runs on a push alone.
     for (const [name, job] of Object.entries(all)) {

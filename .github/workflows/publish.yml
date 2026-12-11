@@ -25,11 +25,16 @@ concurrency:
     queue: max
 
 jobs:
-    # The repository's CI, run once on the merge: ci.yml leaves pushes to main to this workflow.
+    # The repository's CI, run once on the merge: ci.yml leaves pushes to main to this workflow. A
+    # called workflow's jobs get no more than its caller grants: ci.yml's check job reads the run's
+    # start for the dry run of the Langsys Logs post.
     ci:
         if: github.event_name == 'push'
         uses: ./.github/workflows/ci.yml
         secrets: inherit
+        permissions:
+            contents: read
+            actions: read
 
     release:
         needs: ci
@@ -39,6 +44,10 @@ jobs:
         permissions:
             contents: write
             id-token: write
+            # Each merge's pull request, read for its description (release.sh plan).
+            pull-requests: read
+            # The run's start, for the post's Duration.
+            actions: read
         # The tag of the version this run releases, once it has one, for the failure notice.
         outputs:
             tag: ${{ steps.plan.outputs.release == 'yes' && steps.plan.outputs.tag || '' }}
@@ -60,6 +69,8 @@ jobs:
 
             - name: Work out the version and notes this merge releases
               id: plan
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: bash _dev_/release.sh plan
 
             - if: steps.plan.outputs.release == 'yes'
@@ -112,11 +123,15 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            pull-requests: read
+            actions: read
         steps:
             - uses: actions/checkout@v5
 
             - name: Read whether HEAD withholds its release
               id: held
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: bash _dev_/release.sh held
 
             - name: Report the failed release in Langsys Logs
@@ -124,6 +139,7 @@ jobs:
               continue-on-error: true
               timeout-minutes: 5
               env:
+                  GH_TOKEN: ${{ github.token }}
                   JOB: ${{ needs.ci.result == 'failure' && 'ci' || 'release' }}
                   TAG: ${{ needs.release.outputs.tag }}
                   MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
@@ -136,12 +152,16 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            # The merges since the last tag, read through their pull requests as the release reads them.
+            pull-requests: read
         steps:
             - uses: actions/checkout@v5
               with:
                   fetch-depth: 0
 
             - name: Print the version and notes this pull request's merge would release
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: bash _dev_/release.sh plan --pull-request
 
     announce-dry-run:
@@ -149,6 +169,7 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            actions: read
         steps:
             - uses: actions/checkout@v5
 
