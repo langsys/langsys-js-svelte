@@ -8,7 +8,7 @@ You need Node 18+ and Chromium for the harnesses (`npx playwright install chromi
 
 ## 1. Install
 
-`npm install` installs the core the lockfile resolves, `langsys-js-typescript` 0.7.5 from npm.
+`npm install` installs the core the lockfile resolves, `langsys-js-typescript` 1.7.9 from npm. `CONFORMANCE.md` is still graded against 0.7.5, its **Core under test**, so the clone below stays at that tag until it is graded again.
 
 `node _dev_/delegation-probe.mjs` reads the core's sources and `CONFORMANCE.md`, which the
 registry package does not carry. Run it with a checkout of the tag in `CONFORMANCE.md`'s **Core
