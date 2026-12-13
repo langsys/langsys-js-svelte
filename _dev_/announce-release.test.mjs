@@ -38,6 +38,19 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, '_dev_', 'announce-release.sh');
 const PACKAGE = 'langsys-js-svelte';
 const REPO = 'langsys/langsys-js-svelte';
+const SHA = 'd5f2995311379b6eaad5e77dc99b0dd0001e7672';
+const SECONDS_RUN = '97';
+const RUN = { GITHUB_RUN_ID: '12345678', GITHUB_SHA: SHA };
+const failure = (version, job) =>
+    [
+        `##### ${PACKAGE} - :rotating_light: Release ${version ? `v${version} ` : ''}failed`,
+        ...(version ? [`\`Version\` ${version}`] : []),
+        `\`Commit\` ${SHA.slice(0, 7)}`,
+        `\`Failed at\` ${job}`,
+        `\`Run\` [12345678](https://github.com/${REPO}/actions/runs/12345678)`,
+        `\`Duration\` ${SECONDS_RUN}s`,
+    ].join('\n');
+const RUN_READ = `api repos/${REPO}/actions/runs/12345678 --jq (now - (.run_started_at | fromdateiso8601)) | floor`;
 const TOKEN = 'b0t-t0ken-that-must-never-be-printed';
 const CHANNEL = 'chan9z8y7x6w5v4u3t2s1r0q';
 const NOTES = "Requires `langsys-js-typescript` 0.7.4.\n\n### What's new\n\n- **Server messages move.**\n";
@@ -148,6 +161,9 @@ case "$*" in
         file="${work}/tags-\${2##*/}.json"
         [ -f "$file" ] && cat "$file" || { echo "HTTP 404" >&2; exit 1; } ;;
     "api repos/${REPO}/git/ref/tags/v4.0.9") echo '{"ref":"refs/tags/v4.0.9"}' ;;
+    "api repos/${REPO}/commits/v4.9.9 --jq .sha") echo "HTTP 422" >&2; exit 1 ;;
+    "api repos/${REPO}/commits/"*" --jq .sha") echo "${SHA}" ;;
+    "api repos/${REPO}/actions/runs/12345678 --jq (now - (.run_started_at | fromdateiso8601)) | floor") echo "${SECONDS_RUN}" ;;
     *) echo "HTTP 404" >&2; exit 1 ;;
 esac`
     );
@@ -264,13 +280,20 @@ function linkedBy(post) {
     });
 }
 
-/** The message: its first line, the links on the next, then a blank line and the notes, if any. */
-function expected(version, notes, { tag = `v${version}` } = {}) {
+/**
+ * The message, in the Langsys API's deploy notice layout: the heading, one code-labelled line per fact,
+ * then a blank line, **Changes:** and the notes, if any. Duration only for a run that can be read.
+ */
+function expected(version, notes, { tag = `v${version}`, commit = SHA.slice(0, 7), duration } = {}) {
     return (
-        `**${PACKAGE} ${version}** released\n` +
-        `[npm](https://www.npmjs.com/package/${PACKAGE}/v/${version}) · ` +
-        `[Release notes](https://github.com/${REPO}/releases/tag/${tag})` +
-        (notes ? `\n\n${notes}` : '')
+        [
+            `##### ${PACKAGE} - :rocket: Release v${version} successful`,
+            `\`Version\` ${version}`,
+            ...(commit ? [`\`Commit\` ${commit}`] : []),
+            `\`Registry\` [npm](https://www.npmjs.com/package/${PACKAGE}/v/${version})`,
+            `\`Release notes\` [GitHub](https://github.com/${REPO}/releases/tag/${tag})`,
+            ...(duration ? [`\`Duration\` ${duration}s`] : []),
+        ].join('\n') + (notes ? `\n\n**Changes:**\n${notes}` : '')
     );
 }
 
@@ -302,11 +325,35 @@ test('posts the release to Mattermost as the bot, once npm lists it', async () =
     assert.equal(result.posts[0].url, '/api/v4/posts');
     assert.equal(JSON.parse(result.posts[0].body).channel_id, CHANNEL);
     assert.match(result.stdout, /^Posted langsys-js-svelte 4\.2\.0 to Langsys Logs\.$/m);
-    assert.deepEqual(result.gh, [`api repos/${REPO}/releases/tags/v4.2.0`]);
+    assert.deepEqual(result.gh, [`api repos/${REPO}/releases/tags/v4.2.0`, `api repos/${REPO}/commits/v4.2.0 --jq .sha`]);
     assert.deepEqual(result.npm, [
         'view langsys-js-svelte@4.2.0 version --prefer-online --fetch-retries=0 --fetch-timeout=20000 --registry=https://registry.npmjs.org/',
     ]);
     keepsSecrets(result);
+});
+
+test("the post takes the API's deploy notice layout: heading, code-labelled facts, then the changes", async () => {
+    const inRun = await post({ body: 'Fixed.' }, RUN);
+    assert.equal(
+        message(inRun),
+        [
+            '##### langsys-js-svelte - :rocket: Release v4.2.0 successful',
+            '`Version` 4.2.0',
+            '`Commit` d5f2995',
+            '`Registry` [npm](https://www.npmjs.com/package/langsys-js-svelte/v/4.2.0)',
+            '`Release notes` [GitHub](https://github.com/langsys/langsys-js-svelte/releases/tag/v4.2.0)',
+            '`Duration` 97s',
+            '',
+            '**Changes:**',
+            'Fixed.',
+        ].join('\n')
+    );
+    assert.ok(inRun.gh.includes(RUN_READ));
+    // A run that cannot be read, or a tag whose commit cannot, leaves its line out rather than guessing.
+    const unread = await post({ body: 'Fixed.' }, { GITHUB_RUN_ID: '999' });
+    assert.equal(message(unread), expected('4.2.0', 'Fixed.'));
+    const commitless = await post({ tag_name: 'v4.9.9', body: 'Fixed.' }, { FAKE_NPM_VERSION: '4.9.9' });
+    assert.equal(message(commitless), expected('4.9.9', 'Fixed.', { commit: '' }));
 });
 
 test('control: the stand-in refuses a post the rule does not describe', async () => {
@@ -440,10 +487,10 @@ test('a cut leaves the links above the notes rendering as links, whatever block 
     const sentAfterFence = message(await post({ body: afterFence }));
     assert.ok(sentAfterFence.endsWith('```…'));
     assert.deepEqual(linkedBy(sentAfterFence), BOTH);
-    const [title, links] = expected('4.2.0', '').split('\n');
+    const [title, ...facts] = expected('4.2.0', '').split('\n');
     for (const body of [cases[0][1], afterFence]) {
         const notes = [...body].slice(0, 3000).join('') + '…';
-        assert.deepEqual(linkedBy(`${title}\n${notes}\n\n${links}`), ['marked fork'], body.slice(-40));
+        assert.deepEqual(linkedBy(`${title}\n${notes}\n\n${facts.join('\n')}`), ['marked fork'], body.slice(-40));
     }
 });
 
@@ -581,10 +628,6 @@ test('without a tag, or for a tag with no release and no tag behind it, it warns
     assert.match(unknown.stdout, /^::warning::.*: no release v9\.9\.9 in langsys\/langsys-js-svelte$/m);
 });
 
-const RUN = { GITHUB_RUN_ID: '12345678' };
-const failure = (version, job) =>
-    `**${PACKAGE}${version ? ` ${version}` : ''}** release failed\n` + `[Run](https://github.com/${REPO}/actions/runs/12345678) · failed in ${job}`;
-
 /** The failure notice's run, as publish.yml's report-failure job makes it. */
 async function report(args, env = {}) {
     received.length = 0;
@@ -597,8 +640,8 @@ test("a failed release is reported with its version once known, its run's page a
     assert.equal(versioned.code, 0);
     assert.equal(message(versioned), failure('4.2.0', 'release'));
     assert.match(versioned.stdout, /^Reported the failed release of langsys-js-svelte in Langsys Logs\.$/m);
-    // Nothing to read first: no release, and no version npm must list.
-    assert.deepEqual(versioned.gh, []);
+    // Nothing to read first but the run's start: no release, and no version npm must list.
+    assert.deepEqual(versioned.gh, [RUN_READ]);
     assert.deepEqual(versioned.npm, []);
     keepsSecrets(versioned);
     const early = await report(['ci']);
@@ -651,7 +694,7 @@ test('--dry-run prints the post of a tag or the latest release, read as the even
         channel_id: '<MATTERMOST_BOT_CHANNEL_ID>',
         message: expected('4.1.0', 'Category moves.'),
     });
-    assert.deepEqual(tagged.gh, [`api repos/${REPO}/releases/tags/v4.1.0`]);
+    assert.deepEqual(tagged.gh, [`api repos/${REPO}/releases/tags/v4.1.0`, `api repos/${REPO}/commits/v4.1.0 --jq .sha`]);
     assert.deepEqual(tagged.curl, []);
     assert.deepEqual(tagged.npm, []);
 
@@ -660,7 +703,7 @@ test('--dry-run prints the post of a tag or the latest release, read as the even
     const again = dry(latest.stdout);
     assert.equal(again.secrets, 'The Mattermost secrets are not all available to this run; missing: MATTERMOST_BASE_URL, MATTERMOST_BOT_CHANNEL_ID.');
     assert.equal(again.post.message, expected('4.1.0', 'Category moves.'));
-    assert.deepEqual(latest.gh, [`api repos/${REPO}/releases/latest`]);
+    assert.deepEqual(latest.gh, [`api repos/${REPO}/releases/latest`, `api repos/${REPO}/commits/v4.1.0 --jq .sha`]);
     assert.notEqual(again.token, shown.token);
 
     // Outside Actions the repository comes from gh.
@@ -687,7 +730,7 @@ test('--dry-run --failed prints the failure notice and posts nothing', async () 
     assert.deepEqual(shown.post, { channel_id: '<MATTERMOST_BOT_CHANNEL_ID>', message: failure('4.2.0', 'release') });
     assert.equal(shown.secrets, 'The Mattermost secrets are available to this run.');
     assert.equal(received.length, 0);
-    assert.deepEqual(result.gh, []);
+    assert.deepEqual(result.gh, [RUN_READ]);
 });
 
 test('--dry-run of notes holding workflow commands prints them inside the stop markers', async () => {
