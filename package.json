@@ -85,7 +85,7 @@
     "types": "./dist/index.d.ts",
     "type": "module",
     "dependencies": {
-        "langsys-js-typescript": "^0.7.4",
+        "langsys-js-typescript": "^1.7.9",
         "magic-string": "^0.30.0"
     }
 }
