@@ -221,16 +221,19 @@ fi
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}
 [ -n "$repo" ] || give_up "the repository's GitHub name could not be found"
 
-# Seconds since this run started, read from the Actions API, as the API's deploy notice gives its
-# duration; empty outside a run or when the run cannot be read, and the line is then left out.
+# Seconds since this run started, read from the Actions API just before posting, as the API's deploy
+# notice gives its duration. Empty outside a run, in a dry run (whose own run is not the release's),
+# or when the run cannot be read, and the line is then left out.
 duration=
-if [ -n "${GITHUB_RUN_ID:-}" ]; then
+read_duration() {
+    [ -n "${GITHUB_RUN_ID:-}" ] && [ -z "$dry_run" ] || return 0
     duration=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID" \
         --jq '(now - (.run_started_at | fromdateiso8601)) | floor' 2>/dev/null) || duration=
     [[ "$duration" =~ ^[0-9]+$ ]] || duration=
-fi
+}
 
 if [ -n "$failed" ]; then
+    read_duration
     body=$(failure_payload "${1:-}") || give_up "its message could not be built"
     if [ -n "$dry_run" ]; then
         show <<<"$body"
@@ -280,6 +283,7 @@ until [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "$package@$version" version 
     sleep "${NPM_POLL_SECONDS:-10}"
 done
 
+read_duration
 body=$(payload <"$event") || give_up "its message could not be built"
 send "$body"
 echo "Posted $package $version to Langsys Logs."

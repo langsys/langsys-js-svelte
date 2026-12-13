@@ -41,14 +41,14 @@ const REPO = 'langsys/langsys-js-svelte';
 const SHA = 'd5f2995311379b6eaad5e77dc99b0dd0001e7672';
 const SECONDS_RUN = '97';
 const RUN = { GITHUB_RUN_ID: '12345678', GITHUB_SHA: SHA };
-const failure = (version, job) =>
+const failure = (version, job, { duration = SECONDS_RUN } = {}) =>
     [
         `##### ${PACKAGE} - :rotating_light: Release ${version ? `v${version} ` : ''}failed`,
         ...(version ? [`\`Version\` ${version}`] : []),
         `\`Commit\` ${SHA.slice(0, 7)}`,
         `\`Failed at\` ${job}`,
         `\`Run\` [12345678](https://github.com/${REPO}/actions/runs/12345678)`,
-        `\`Duration\` ${SECONDS_RUN}s`,
+        ...(duration ? [`\`Duration\` ${duration}s`] : []),
     ].join('\n');
 const RUN_READ = `api repos/${REPO}/actions/runs/12345678 --jq (now - (.run_started_at | fromdateiso8601)) | floor`;
 const TOKEN = 'b0t-t0ken-that-must-never-be-printed';
@@ -727,10 +727,11 @@ test('--dry-run --failed prints the failure notice and posts nothing', async () 
     const result = await run({ ...FLAGS, ...RUN }, ['--dry-run', '--failed', 'release', 'v4.2.0']);
     assert.equal(result.code, 0, result.stderr);
     const shown = dry(result.stdout);
-    assert.deepEqual(shown.post, { channel_id: '<MATTERMOST_BOT_CHANNEL_ID>', message: failure('4.2.0', 'release') });
+    // A dry run's own run is not the release's, so its post has no Duration and the run is not read.
+    assert.deepEqual(shown.post, { channel_id: '<MATTERMOST_BOT_CHANNEL_ID>', message: failure('4.2.0', 'release', { duration: '' }) });
     assert.equal(shown.secrets, 'The Mattermost secrets are available to this run.');
     assert.equal(received.length, 0);
-    assert.deepEqual(result.gh, [RUN_READ]);
+    assert.deepEqual(result.gh, []);
 });
 
 test('--dry-run of notes holding workflow commands prints them inside the stop markers', async () => {

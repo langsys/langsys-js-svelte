@@ -134,9 +134,10 @@ the Langsys API's deploy notice layout, as every Langsys SDK's does:
 ```
 
 - `Commit` is the tag's commit, read with `gh api repos/langsys/langsys-js-svelte/commits/vX.Y.Z`,
-  and `Duration` the seconds since the run started, read from the Actions API, which the job's
-  `actions: read` permits. A fact that cannot be read is left out rather than guessed, and a dry run
-  outside a run has no `Duration`.
+  and `Duration` the seconds from the run's start to the post, read from the Actions API just before
+  posting (after the wait for npm), which the job's `actions: read` permits. A fact that cannot be
+  read is left out rather than guessed, and a dry run, whose own run is not the release's, has no
+  `Duration`.
 - After a blank line, `**Changes:**` and the release's notes, last, as the deploy notice puts its
   changes after its facts: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000 code
   points with `…`. A code block or a list the cut leaves open runs to the end of the post and holds
