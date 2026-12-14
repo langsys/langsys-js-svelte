@@ -693,9 +693,9 @@ An app keyed on i18next or plain JSON files (`$t('checkout.submit')`) can move t
 
 Values are converted to Langsys syntax as they are read: `{{name}}` becomes `{name}`, and i18next's `items_one` / `items_other` keys become one plural under `items`, whose argument is `count`, so pass `{ count }`. Formats are `i18next`, `vue-i18n` and `plain` (the default); any other makes `init()` throw a `LegacyFormatError` naming the file. A value the conversion can't express registers exactly as written and logs a warning naming the file and key. `namespace` makes a per-namespace file answer only keys under that prefix, with the namespace as their category, and with several files the first that holds a key answers. Leave `legacyKeys` unset once the migration is done, and `$t()` does no key lookup at all. The full rules are in [langsys-js-typescript's README](https://github.com/langsys/langsys-js-typescript#migrating-from-i18n-keys).
 
-**Numbers print as plain digits**, as i18next print them: `$t('footer.copyright', { year: 2026 })` shows `© 2026` in every locale, and a plural still selects by the number. This needs langsys-js-typescript 0.7.7 or later; an earlier core groups them for the locale (`© 2,026` in English), so pass a year or an ID as a string there (`{ year: '2026' }`).
+**Numbers print as plain digits**, as i18next prints them: `$t('footer.copyright', { year: 2026 })` shows `© 2026` in every locale, and a plural still selects by the number. A call that is not a key hit formats its numbers for the locale.
 
-**Keep the translations you already have.** Before deleting `es.json`, `fr.json` and the rest, import them once, so they show at once as human translations instead of being machine-translated again. With langsys-js-typescript 0.7.7 or later, run the core's import from a shell or a build step, never in the browser, since it needs a key that can write:
+**Keep the translations you already have.** Before deleting `es.json`, `fr.json` and the rest, import them once, so they show at once as human translations instead of being machine-translated again. The base SDK's `langsys-import` command does it: run it from a shell or a build step, never in the browser, since it needs a key that can write:
 
 ```sh
 # LANGSYS_PROJECT_ID and LANGSYS_API_KEY come from the environment: a CI secret, or an env file the shell loads.
@@ -703,7 +703,7 @@ npx -p langsys-js-typescript langsys-import \
     --source src/lib/locales/en.json --target es-es=src/lib/locales/es.json --target fr-fr=src/lib/locales/fr.json --format i18next
 ```
 
-Each key registers as the phrase `$t()` registers for it, with the same key's value in each target locale as its translation. A target value that is missing, empty or not converted is listed and left for machine translation, as is anything past the plan's human-translation word limit, which the command counts. `--dry-run` lists what would be sent with no key and no request. On an earlier core, register each phrase with its translations through `POST /api/translatable-items` yourself. See [langsys-js-typescript's README](https://github.com/langsys/langsys-js-typescript#keeping-the-translations-you-already-have).
+Each key registers as the phrase `$t()` registers for it, with the same key's value in each target locale as its translation. A target value that is missing, empty or not converted is listed and left for machine translation, as is anything past the plan's human-translation word limit, which the command counts. `--dry-run` lists what would be sent with no key and no request. The flags and the function behind it, `importLegacyTranslations()` from `langsys-js-typescript/import`, are in [langsys-js-typescript's README](https://github.com/langsys/langsys-js-typescript#keeping-the-translations-you-already-have).
 
 ## Upgrading from 3.x
 
