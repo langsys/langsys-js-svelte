@@ -11,10 +11,8 @@
 #       and MATTERMOST_BOT_CHANNEL_ID, from the environment.
 #
 #   bash _dev_/announce-release.sh --failed JOB [vX.Y.Z]
-#       publish.yml, when a release run failed: posts "**langsys-js-svelte** release failed", with the
-#       version once the run had one ("**langsys-js-svelte X.Y.Z** release failed"), and on the next
-#       line "[Run](https://github.com/<owner>/<repo>/actions/runs/<run id>) · failed in JOB", the run
-#       being $GITHUB_RUN_ID.
+#       publish.yml, when a release run failed: posts the failure notice below, the run being
+#       $GITHUB_RUN_ID and the commit $GITHUB_SHA.
 #
 #   bash _dev_/announce-release.sh --dry-run [--failed JOB] [vX.Y.Z]
 #       reads that tag's release, or the latest, the same way, and prints the post a release would
@@ -23,17 +21,26 @@
 #       are missing, and posts nothing.
 #
 # The post is POST $MATTERMOST_BASE_URL/posts with {"channel_id": …, "message": …}; Mattermost answers
-# 201. A release's message:
-#   - "**langsys-js-svelte X.Y.Z** released";
-#   - on the next line, the npm page and https://github.com/<owner>/<repo>/releases/tag/<tag>;
-#   - a blank line, and the release notes, last: carriage returns dropped, trailing whitespace
+# 201. Both messages take the Langsys API's deploy notice layout (spec REL-1): a level-5 heading, then
+# one code-labelled line per fact. A release's message:
+#   - "##### langsys-js-svelte - :rocket: Release vX.Y.Z successful";
+#   - "`Version` X.Y.Z", "`Commit` <the tag's commit, 7 characters>", "`Registry` [npm](<the version on
+#     npm>)", "`Release notes` [GitHub](https://github.com/<owner>/<repo>/releases/tag/<tag>)" and
+#     "`Duration` <seconds since the run started>s", each on its own line; Commit is left out when the
+#     tag's commit cannot be read, and Duration outside a run or when the run cannot be read (it is
+#     read with gh, which the job's `actions: read` permits);
+#   - a blank line, "**Changes:**", and the release notes, last: carriage returns dropped, trailing whitespace
 #     trimmed, cut at 3,000 code points with "…", and every @ followed by all, channel or here in any
 #     case given a zero-width space after it, so the post never notifies the whole channel; the @ or
 #     any of the word's letters may be an HTML character reference (&#64;channel, @&#99;hannel), which
 #     Mattermost decodes before it looks for mentions. A code block or list the cut leaves open runs
 #     to the end of the post, below the links, and nothing is appended to close it: whether a cut
 #     leaves a block open depends on CommonMark's whole reading of list items, and a closing fence
-#     where none is open opens a block. Empty notes add nothing, and the post ends at the links.
+#     where none is open opens a block. Empty notes leave out the Changes section.
+# A failed release's message: "##### langsys-js-svelte - :rotating_light: Release vX.Y.Z failed"
+# ("Release failed" before the run had its version), then "`Version` X.Y.Z" once known, "`Commit`",
+# "`Failed at` JOB", "`Run` [<run id>](https://github.com/<owner>/<repo>/actions/runs/<run id>)" and
+# "`Duration`".
 # The notes go from a file into jq and never through the environment or an argument: a release body
 # can reach 125,000 characters, and Linux refuses one variable or one argument over 128 KiB. jq
 # cleans and cuts them as code points, trimming by scanning back from the end; regular expressions
@@ -114,7 +121,8 @@ missing_secrets() {
 # jq in its environment, which only the user running it can read, never on its command line.
 payload() {
     MATTERMOST_BOT_CHANNEL_ID=${MATTERMOST_BOT_CHANNEL_ID:-} \
-        jq -c --arg package "$package" --arg repo "$repo" --argjson limit "$NOTES_LIMIT" '
+        jq -c --arg package "$package" --arg repo "$repo" --argjson limit "$NOTES_LIMIT" \
+        --arg commit "$commit" --arg duration "$duration" '
         def blank: . == 32 or . == 9 or . == 10 or . == 11 or . == 12;
         def rtrim: (first(range(length - 1; -1; -1) as $i | select(.[$i] | blank | not) | $i) // -1) as $last
             | .[0:$last + 1];
@@ -134,10 +142,14 @@ payload() {
             | if length > $limit then .[0:$limit] | rtrim | implode + "…" else implode end
             | gsub(mention; "\(.at)\u200b\(.word)"; "i")) as $notes
         | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
-           message: ("**\($package) \($version)** released"
-            + "\n[npm](https://www.npmjs.com/package/\($package)/v/\($version))"
-            + " · [Release notes](https://github.com/\($repo)/releases/tag/\($tag))"
-            + (if $notes == "" then "" else "\n\n" + $notes end))}'
+           message: (([
+                "##### \($package) - :rocket: Release v\($version) successful",
+                "`Version` \($version)",
+                (if $commit == "" then empty else "`Commit` \($commit)" end),
+                "`Registry` [npm](https://www.npmjs.com/package/\($package)/v/\($version))",
+                "`Release notes` [GitHub](https://github.com/\($repo)/releases/tag/\($tag))",
+                (if $duration == "" then empty else "`Duration` \($duration)s" end)
+            ] | join("\n")) + (if $notes == "" then "" else "\n\n**Changes:**\n" + $notes end))}'
 }
 
 # The failure notice: the package, the version once the run had one, and the run's page with the job
@@ -145,11 +157,17 @@ payload() {
 failure_payload() {
     MATTERMOST_BOT_CHANNEL_ID=${MATTERMOST_BOT_CHANNEL_ID:-} \
         jq -nc --arg package "$package" --arg repo "$repo" --arg run "${GITHUB_RUN_ID:-<GITHUB_RUN_ID>}" \
-        --arg job "$failed" --arg tag "${1:-}" '
+        --arg job "$failed" --arg tag "${1:-}" --arg commit "$(printf %.7s "${GITHUB_SHA:-}")" --arg duration "$duration" '
         ($tag | ltrimstr("v")) as $version
         | {channel_id: ($ENV.MATTERMOST_BOT_CHANNEL_ID // ""),
-           message: ("**\($package)\(if $version == "" then "" else " " + $version end)** release failed"
-            + "\n[Run](https://github.com/\($repo)/actions/runs/\($run)) · failed in \($job)")}'
+           message: [
+                "##### \($package) - :rotating_light: Release \(if $version == "" then "" else "v" + $version + " " end)failed",
+                (if $version == "" then empty else "`Version` \($version)" end),
+                (if $commit == "" then empty else "`Commit` \($commit)" end),
+                "`Failed at` \($job)",
+                "`Run` [\($run)](https://github.com/\($repo)/actions/runs/\($run))",
+                (if $duration == "" then empty else "`Duration` \($duration)s" end)
+            ] | join("\n")}'
 }
 
 # A dry run: the payload on stdin, printed between markers under which no line of it, the release
@@ -203,7 +221,19 @@ fi
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}
 [ -n "$repo" ] || give_up "the repository's GitHub name could not be found"
 
+# Seconds since this run started, read from the Actions API just before posting, as the API's deploy
+# notice gives its duration. Empty outside a run, in a dry run (whose own run is not the release's),
+# or when the run cannot be read, and the line is then left out.
+duration=
+read_duration() {
+    [ -n "${GITHUB_RUN_ID:-}" ] && [ -z "$dry_run" ] || return 0
+    duration=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID" \
+        --jq '(now - (.run_started_at | fromdateiso8601)) | floor' 2>/dev/null) || duration=
+    [[ "$duration" =~ ^[0-9]+$ ]] || duration=
+}
+
 if [ -n "$failed" ]; then
+    read_duration
     body=$(failure_payload "${1:-}") || give_up "its message could not be built"
     if [ -n "$dry_run" ]; then
         show <<<"$body"
@@ -227,6 +257,10 @@ else
     give_up "no release ${1:-at all} in $repo"
 fi
 
+# The commit the tag names, as the deploy notice names the commit it deployed.
+commit=$(gh api "repos/$repo/commits/$(jq -r .release.tag_name "$event")" --jq .sha 2>/dev/null) || commit=
+[[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] && commit=${commit:0:7} || commit=
+
 if [ -n "$dry_run" ]; then
     payload <"$event" | show
     exit
@@ -249,6 +283,7 @@ until [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "$package@$version" version 
     sleep "${NPM_POLL_SECONDS:-10}"
 done
 
+read_duration
 body=$(payload <"$event") || give_up "its message could not be built"
 send "$body"
 echo "Posted $package $version to Langsys Logs."

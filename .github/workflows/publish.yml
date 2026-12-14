@@ -39,6 +39,8 @@ jobs:
         permissions:
             contents: write
             id-token: write
+            # The Langsys Logs post reads when this run started, for its Duration line.
+            actions: read
         # The tag of the version this run releases, once it has one, for the failure notice.
         outputs:
             tag: ${{ steps.plan.outputs.release == 'yes' && steps.plan.outputs.tag || '' }}
@@ -112,6 +114,8 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            # The notice reads when this run started, for its Duration line.
+            actions: read
         steps:
             - uses: actions/checkout@v5
 
@@ -124,6 +128,7 @@ jobs:
               continue-on-error: true
               timeout-minutes: 5
               env:
+                  GH_TOKEN: ${{ github.token }}
                   JOB: ${{ needs.ci.result == 'failure' && 'ci' || 'release' }}
                   TAG: ${{ needs.release.outputs.tag }}
                   MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}

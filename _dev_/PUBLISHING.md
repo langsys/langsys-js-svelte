@@ -118,13 +118,28 @@ GitHub release succeeded, so a version that is not on npm is never posted. It re
 `gh api repos/langsys/langsys-js-svelte/releases/tags/vX.Y.Z` into a file shaped like a release
 event (`{"release": …}`; a tag with no release reads as one with empty notes), waits up to five
 minutes for `npm view langsys-js-svelte@X.Y.Z version --prefer-online` to list the version, and
-sends `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …}`. The message:
+sends `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …}`. The message takes
+the Langsys API's deploy notice layout, as every Langsys SDK's does:
 
-- `**langsys-js-svelte X.Y.Z** released`.
-- On the next line, the links to the version on npm and to
-  `https://github.com/langsys/langsys-js-svelte/releases/tag/vX.Y.Z`.
-- A blank line, and the release's notes, last, as the Langsys API's deploy notice puts its changes
-  after its facts: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000 code
+```
+##### langsys-js-svelte - :rocket: Release v4.2.1 successful
+`Version` 4.2.1
+`Commit` d5f2995
+`Registry` [npm](https://www.npmjs.com/package/langsys-js-svelte/v/4.2.1)
+`Release notes` [GitHub](https://github.com/langsys/langsys-js-svelte/releases/tag/v4.2.1)
+`Duration` 120s
+
+**Changes:**
+<the release's notes>
+```
+
+- `Commit` is the tag's commit, read with `gh api repos/langsys/langsys-js-svelte/commits/vX.Y.Z`,
+  and `Duration` the seconds from the run's start to the post, read from the Actions API just before
+  posting (after the wait for npm), which the job's `actions: read` permits. A fact that cannot be
+  read is left out rather than guessed, and a dry run, whose own run is not the release's, has no
+  `Duration`.
+- After a blank line, `**Changes:**` and the release's notes, last, as the deploy notice puts its
+  changes after its facts: carriage returns dropped, trailing whitespace trimmed, and cut at 3,000 code
   points with `…`. A code block or a list the cut leaves open runs to the end of the post and holds
   only notes, so it never reaches the links, and nothing is appended to close it: whether a cut
   leaves a block open depends on CommonMark's whole reading of list items (a fence on the marker
@@ -135,7 +150,7 @@ sends `POST $MATTERMOST_BASE_URL/posts` with `{"channel_id": …, "message": …
   and any of the word's letters count written as one too (`&#64;channel`, `&commat;here`,
   `@&#99;hannel`), with any number of digits. A reference without its `;` is plain text to
   Mattermost and is left as written (`&#64channel`), as are other `@` words, such as
-  `@babel/core`. Empty notes add nothing, and the post ends at the links.
+  `@babel/core`. Empty notes leave out the Changes section.
 
 The notes go from a file into `jq`, never through an environment variable or an argument: a release
 body can reach 125,000 characters, and Linux allows one variable or one argument 128 KiB. `jq`
@@ -144,10 +159,10 @@ and only the 3,000-code-point cut meets a regular expression: jq's slow sharply 
 grow, and an end-anchored trim over a long body takes seconds.
 
 A run that fails, from its CI to its GitHub release, is reported in the same channel by the
-workflow's `report-failure` job, which runs only when a job before it failed (`if: failure()`):
-`**langsys-js-svelte** release failed`, or `**langsys-js-svelte X.Y.Z** release failed` once the
-run had its version, and on the next line `[Run](https://github.com/langsys/langsys-js-svelte/actions/runs/<run id>)
-· failed in ci` (or `release`). It goes out whatever `[skip notification]` says, as the Langsys
+workflow's `report-failure` job, which runs only when a job before it failed (`if: failure()`), in
+the deploy notice's failure layout: `##### langsys-js-svelte - :rotating_light: Release vX.Y.Z failed`
+(`Release failed` before the run had its version), then `` `Version` `` once known, `` `Commit` ``
+(the merge), `` `Failed at` ci `` (or `release`), `` `Run` `` linking the run, and `` `Duration` ``. It goes out whatever `[skip notification]` says, as the Langsys
 API's deploy reports every failure; a merge carrying `[bump:none]`, which releases nothing, and a
 pull request's dry run report none (`release.sh held` reads the merge's markers). It is the same
 script, `--failed <job> [vX.Y.Z]`, with the same handling of the secrets and the same warnings.

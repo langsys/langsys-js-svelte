@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Version compatibility:**
 
-- v4.x — Svelte 5 + `$t()`, over `langsys-js-typescript` 0.7: the build-time transform (`/preprocess`), the SvelteKit entries (`/kit`, `/kit/server`), and registration only where the server lets the session write.
+- v4.x — Svelte 5 + `$t()`, over `langsys-js-typescript` 0.7 (1.x from 4.2.1, the core's renumbering of the same line): the build-time transform (`/preprocess`), the SvelteKit entries (`/kit`, `/kit/server`), and registration only where the server lets the session write.
 - v3.x — Svelte 5 + the function-call `$t()` API. Depends on `langsys-js-typescript`.
 - v2.x — Svelte 5, proxy-based `$_['Cat']['Phrase']` API, self-contained.
 - Pre-v2 — Svelte 3/4 client-only. Tag `v-last-svelte4-compat`.
@@ -173,7 +173,7 @@ to erode:
 
 ## Local development setup
 
-This package depends on the **published** `langsys-js-typescript` from npm (a caret range, `^0.7.4` today), exactly as an end user would — never a `file:`/symlink/`npm link` dep. A local link has bitten us before (a stale local build silently shadowing the real package), so the dependency stays de-linked at all times.
+This package depends on the **published** `langsys-js-typescript` from npm (a caret range, `^1.7.9` today), exactly as an end user would — never a `file:`/symlink/`npm link` dep. A local link has bitten us before (a stale local build silently shadowing the real package), so the dependency stays de-linked at all times.
 
 To pick up base-SDK changes:
 
