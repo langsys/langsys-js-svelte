@@ -177,7 +177,7 @@ These render base language in the server HTML and correct themselves at hydratio
 That is expected — see [What this does](#what-this-does--and-what-it-does-not).
 
 > Inside `<Translate>` and `<Phrase>` markup, `{name}` is a Svelte expression. With the
-> build-time transform (`langsysPreprocess()` in `svelte.config.js`) it becomes the placeholder
+> build-time transform (`langsysPreprocess()` in the `preprocess` list) it becomes the placeholder
 > `{name}` with the value as a param; without it, write `%name%` and pass `params`. The `{name}`
 > above is a JavaScript string argument to `$t()`, which needs neither. See the main `README.md`.
 
@@ -199,7 +199,7 @@ export const handle = createLangsysHandle({
 ```
 
 ```typescript
-// src/hooks.client.ts — SvelteKit 2.10 or later, which runs the `init` hook before hydration
+// src/hooks.client.ts — SvelteKit 2.10 or later, or 3, which run the `init` hook before hydration
 import { hydrateFromServer } from 'langsys-js-svelte/kit';
 
 export const init = () => hydrateFromServer();

@@ -87,7 +87,8 @@ export function blockCategory(
 }
 
 /** The reason `warnUnregistered` reports when a block reaches the runtime without the transform. */
-export const NO_TRANSFORM = 'svelte-transform-missing: add langsysPreprocess() from langsys-js-svelte/preprocess to svelte.config.js';
+export const NO_TRANSFORM =
+    'svelte-transform-missing: add langsysPreprocess() from langsys-js-svelte/preprocess to the preprocess list (svelte.config.js, or sveltekit({ preprocess }) in vite.config on SvelteKit 3)';
 
 /** Values as the core's params take them: primitives and dates as they are, anything else as its text. */
 export function paramsOf(...sources: Array<Record<string, unknown> | undefined>): Record<string, ParamPrimitive> {

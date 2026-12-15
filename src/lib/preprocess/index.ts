@@ -1,9 +1,12 @@
 /**
  * `langsys-js-svelte/preprocess` — the build-time transform (VAR-6). Optional, enabled by one line:
  *
- *     // svelte.config.js
+ *     // svelte.config.js (SvelteKit 2, or Svelte with Vite)
  *     import { langsysPreprocess } from 'langsys-js-svelte/preprocess';
  *     export default { preprocess: [vitePreprocess(), langsysPreprocess()] };
+ *
+ *     // vite.config.js (SvelteKit 3, which has no svelte.config.js)
+ *     export default { plugins: [sveltekit({ preprocess: [vitePreprocess(), langsysPreprocess()] })] };
  *
  * Svelte compiles a template into code that writes each variable straight into the DOM, so at
  * runtime nothing separates `Hello ` from the `Ana` that followed it. The source still does. This
@@ -36,7 +39,7 @@ export interface LangsysPreprocessOptions {
     warn?: (message: string) => void;
 }
 
-/** What `svelte.config.js`'s `preprocess` accepts; restated so the entry has no type dependency on it. */
+/** What a `preprocess` list (`svelte.config.js`, or Kit 3's `sveltekit({ preprocess })`) accepts; restated so the entry has no type dependency on it. */
 export interface LangsysPreprocessorGroup {
     name: string;
     markup(input: { content: string; filename?: string }): { code: string; map: unknown } | undefined;

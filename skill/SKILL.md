@@ -32,7 +32,7 @@ This is `langsys-svelte`, step 3 for Svelte and SvelteKit. It describes `langsys
 
 ## The rules that matter most
 
-1. **Add `langsysPreprocess()` last in `svelte.config.js`'s `preprocess`.** It is what lets `<Translate>` and `<Phrase>` register. [transform.md](./transform.md)
+1. **Add `langsysPreprocess()` last in the `preprocess` list** (`svelte.config.js`, or the SvelteKit plugin's options in vite.config on SvelteKit 3). It is what lets `<Translate>` and `<Phrase>` register. [transform.md](./transform.md)
 2. **Inside `<Translate>` and `<Phrase>`, `{name}` is a Svelte expression.** With the transform it becomes a placeholder with its value as a param. Without it, write `%name%` and pass `params`. Inside a `$t()` string, `{name}` is the placeholder itself. [transform.md](./transform.md)
 3. **`UserLocaleStore` is a Svelte `writable`.** Change the locale by setting it. [setup.md](./setup.md)
 4. **Initialize in the browser, in `onMount`.** On a SvelteKit server, render through `createLangsysHandle`, never through process-wide state. [sveltekit.md](./sveltekit.md)
@@ -66,7 +66,7 @@ What the binding passes to the core unchanged is described in the core skill:
 | Import | Holds |
 |---|---|
 | `langsys-js-svelte` | `LangsysApp`, the stores (`t`, `currentlyLoadedLocale`, `sTranslations`, `writeEnabled`, `serverMessage`), the components, and the core names and types an app needs |
-| `langsys-js-svelte/preprocess` | `langsysPreprocess`, for `svelte.config.js` |
+| `langsys-js-svelte/preprocess` | `langsysPreprocess`, for the `preprocess` list |
 | `langsys-js-svelte/kit` | `syncNavigation` and `hydrateFromServer`, for SvelteKit's browser side |
 | `langsys-js-svelte/kit/server` | `createLangsysHandle`, for `src/hooks.server.ts` |
 

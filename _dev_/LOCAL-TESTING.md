@@ -103,7 +103,8 @@ Same servers. Open
 and the browser console:
 
 - The notice: _A `<Translate>` or `<Phrase>` registers nothing (svelte-transform-missing: add
-  langsysPreprocess() from langsys-js-svelte/preprocess to svelte.config.js)…_
+  langsysPreprocess() from langsys-js-svelte/preprocess to the preprocess list (svelte.config.js, or
+  sveltekit({ preprocess }) in vite.config on SvelteKit 3))…_
 - The catalog gains nothing from the page's blocks, for any user. (`Layout phrase 0`, the fixture
   layout's own `$t`, registers as it does on every page.)
 - In case 2.1's project, with `&locale=it-it`, the catalogued translation still renders:

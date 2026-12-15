@@ -7,7 +7,7 @@ npm install langsys-js-svelte
 ```
 
 - **Svelte 5.** `svelte` is a peer dependency from `^5.0.0`. A Svelte 3 or 4 app upgrades Svelte first; nothing in this package runs on them.
-- **SvelteKit 2.10 or later** for `langsys-js-svelte/kit` and `langsys-js-svelte/kit/server`. `@sveltejs/kit` is an optional peer from `^2.10.0`, the release with the `init` hooks they use. An app without SvelteKit uses the main entry and `langsys-js-svelte/preprocess` only.
+- **SvelteKit 2.10 or later, or SvelteKit 3,** for `langsys-js-svelte/kit` and `langsys-js-svelte/kit/server`. `@sveltejs/kit` is an optional peer, `^2.10.0 || ^3.0.0`; 2.10 is the release with the `init` hooks they use. An app without SvelteKit uses the main entry and `langsys-js-svelte/preprocess` only.
 - **`langsys-js-typescript` comes with it**, as a dependency at the range this version requires.
 - **Then add the build transform** ([transform.md](./transform.md)). Without it, `<Translate>` and `<Phrase>` register nothing.
 

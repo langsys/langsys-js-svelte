@@ -15,7 +15,7 @@ Integrate the Langsys Translation Manager into your Svelte and SvelteKit applica
 ## Requirements
 
 - **Svelte 5**. Runs in SvelteKit under SSR — see [Server-Side Rendering](#server-side-rendering) for what that does and does not cover.
-- **SvelteKit 2.10 or later** for the `langsys-js-svelte/kit` and `langsys-js-svelte/kit/server` entries. `@sveltejs/kit` is an optional peer dependency: an app without SvelteKit uses the main entry alone.
+- **SvelteKit 2.10 or later, or SvelteKit 3,** for the `langsys-js-svelte/kit` and `langsys-js-svelte/kit/server` entries. `@sveltejs/kit` is an optional peer dependency: an app without SvelteKit uses the main entry alone.
 
 Upgrading from 3.x? See [Upgrading from 3.x](#upgrading-from-3x).
 
@@ -166,16 +166,29 @@ entry — from that router's after-navigation hook.
 
 ## Variables in text — the build-time transform
 
-Add one line to `svelte.config.js`, and put it **last** in the list — it reads the markup the other preprocessors produce:
+Add one line to the `preprocess` list, and put it **last** — it reads the markup the other preprocessors produce. The list is in `svelte.config.js`:
 
 ```js
-// svelte.config.js
+// svelte.config.js — SvelteKit 2, or Svelte with Vite and no SvelteKit
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { langsysPreprocess } from 'langsys-js-svelte/preprocess';
 
 export default {
     preprocess: [vitePreprocess(), langsysPreprocess()],
     // …
+};
+```
+
+SvelteKit 3 has no `svelte.config.js` (it refuses to start beside one) and takes the same list in its Vite plugin's options. `vite build`, the dev server and `svelte-check` 4.8 or later all read it there:
+
+```js
+// vite.config.js — SvelteKit 3, which has no svelte.config.js
+import { sveltekit } from '@sveltejs/kit/vite';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { langsysPreprocess } from 'langsys-js-svelte/preprocess';
+
+export default {
+    plugins: [sveltekit({ preprocess: [vitePreprocess(), langsysPreprocess()] })],
 };
 ```
 
@@ -677,7 +690,7 @@ When changing locale mid-session, you may want to re-run dependent code once the
 
 **What an app changes**
 
-- **SvelteKit 2.10 or later.** `@sveltejs/kit` is an optional peer from `^2.10.0`, the release that runs the `init` client hook, so npm refuses the install in an app on Kit 2.0–2.9. An app without SvelteKit is unaffected.
+- **SvelteKit 2.10 or later.** `@sveltejs/kit` is an optional peer, `^2.10.0 || ^3.0.0`; 2.10 is the release that runs the `init` client hook, so npm refuses the install in an app on Kit 2.0–2.9. An app without SvelteKit is unaffected.
 - **The build-time transform, to keep registering content.** `<Translate>` and `<Phrase>` render every translation the catalog holds either way, but register new content only through `langsysPreprocess()` ([Variables in text](#variables-in-text--the-build-time-transform)). Svelte writes a variable straight into the DOM, where `Hello Ana` cannot be told from `Hello {name}`, so without the transform they register nothing rather than one phrase per user. `$t()` registers as before.
 - **Registration is the server's decision.** 3.6.17 registered whenever the key type was `write`. 4.0.0 registers only while the server says the session may write ([API key permissions](#api-key-permissions)). A `write` or `ip_write` key the server resolves read-only logs "this session cannot write" once per page load: allow-list the caller's address for an `ip_write` key, or give the session a write grant.
 - **Locale values are lowercase.** `$currentlyLoadedLocale`, `canonicalizeLocale()` and `detectPreferredLocale()` return `en-us` and `zh-hant-tw`, and a variant keeps its place (`en-US-POSIX` is `en-us-posix`). Compare against the lowercase form. Your own `UserLocaleStore` is read, never rewritten.

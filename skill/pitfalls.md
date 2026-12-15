@@ -6,7 +6,7 @@ The mistakes below are Svelte's own. The ones every binding shares, such as buil
 
 | Cause | Fix |
 |---|---|
-| No `langsysPreprocess()` in `svelte.config.js` | Add it, last in `preprocess` ([transform.md](./transform.md)). With `debug: true`, a notice names it |
+| No `langsysPreprocess()` in the `preprocess` list | Add it, last in `preprocess` ([transform.md](./transform.md)). With `debug: true`, a notice names it |
 | The transform runs before another preprocessor | Put it last: it reads the markup the others produce |
 | The components are imported from the app's own module, which the transform doesn't know | List that module in `from`, beside `'langsys-js-svelte'` |
 | The block holds something the transform can't read: an `{#each}`, a component, a `bind:` | The build warning names the block. Restructure it ([transform.md](./transform.md)) |
