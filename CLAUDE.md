@@ -53,7 +53,7 @@ That's the entire surface. Every other concern — HTTP, missing-token registrat
     - Reactivity comes from the store re-emitting → the template re-runs `$t(...)`
 
 3. **`<Translate>` / `<Phrase>`** — two paths.
-    - **With the transform** (`langsysPreprocess()` in svelte.config.js), the build hands the component its content as a `BlockNode` tree in the `__ls` prop: every `{expression}` a VAR-3 marker pair (`{comment:'ls:NAME'}`, value, `{comment:'/ls'}`) with the typed value in `params`; a `<Phrase>` or `<Translate>` nested in a block names its own values and carries its own `params` on its host's node; handlers and non-text attributes beside it in `dyn`, by pre-order element index; and `render`, a recursive snippet the build declares once in that file. The component calls the core's `renderBlock` (server and browser), merges `dyn` back by `source` index (`prepareNodes` in `transform.ts`), and writes the nodes through `render`: the elements are then created in the component the block is written in, so they carry its scoped-style class. RenderedNodes writes them only for an `__ls` without `render`. It calls `registerBlock` on the server inside the request scope, and after mount in the browser.
+    - **With the transform** (`langsysPreprocess()` in the `preprocess` list), the build hands the component its content as a `BlockNode` tree in the `__ls` prop: every `{expression}` a VAR-3 marker pair (`{comment:'ls:NAME'}`, value, `{comment:'/ls'}`) with the typed value in `params`; a `<Phrase>` or `<Translate>` nested in a block names its own values and carries its own `params` on its host's node; handlers and non-text attributes beside it in `dyn`, by pre-order element index; and `render`, a recursive snippet the build declares once in that file. The component calls the core's `renderBlock` (server and browser), merges `dyn` back by `source` index (`prepareNodes` in `transform.ts`), and writes the nodes through `render`: the elements are then created in the component the block is written in, so they carry its scoped-style class. RenderedNodes writes them only for an `__ls` without `render`. It calls `registerBlock` on the server inside the request scope, and after mount in the browser.
     - **Without it, or for a block the transform marks as a fallback** (`__ls = { fallback }`), the vanilla `Translate`/`Phrase` class is constructed in an `$effect` with `register: false`: it translates from the catalog and registers nothing (VAR-7), because Svelte's compiled output interleaves variables with text the runtime cannot separate. `warnUnregistered` gives a debug notice naming the transform, beside the core's own for `register: false`.
 
 ## Public API
@@ -81,11 +81,11 @@ writeEnabled                     // Readable<boolean | undefined> — tri-state,
 <Phrase category? previousCategory? params? tag? class? children />   // one markup-bearing sentence kept whole
 <DontTranslate tag? class? children />                     // never translated (translate="no")
 
-// Build-time transform (optional, svelte.config.js): langsys-js-svelte/preprocess
+// Build-time transform (optional; svelte.config.js, or sveltekit({ preprocess }) on Kit 3): langsys-js-svelte/preprocess
 langsysPreprocess({ from?, warn? })   // {expr} inside <Translate>/<Phrase> → {name} placeholder + typed param;
                                       // $t(`…${x}`) → $t('…{x}…', cat, { x }). Without it, write %name% + params.
 
-// SvelteKit (optional peer @sveltejs/kit ^2.10.0)
+// SvelteKit (optional peer @sveltejs/kit ^2.10.0 || ^3.0.0)
 syncNavigation()                      // langsys-js-svelte/kit — once in the root layout; notifyNavigation() after each navigation
 hydrateFromServer()                   // langsys-js-svelte/kit — hooks.client.ts `init`: the served seed in place before hydration
 createLangsysHandle({ locale, catalog?, credentials?, match?, seed?, storage? })

@@ -2,7 +2,7 @@
     /**
      * Translate — a content block.
      *
-     * With `langsysPreprocess()` (from `langsys-js-svelte/preprocess`) in svelte.config.js, the build
+     * With `langsysPreprocess()` (from `langsys-js-svelte/preprocess`) in the `preprocess` list, the build
      * hands this component its content as a node tree, every interpolation a named placeholder
      * (VAR-6). The block is then rendered through the core's `renderBlock` — on the server as in the
      * browser, so served HTML is already translated and stamped with the block's id — and

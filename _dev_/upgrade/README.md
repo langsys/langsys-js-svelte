@@ -12,8 +12,8 @@ git -C ../langsys-js-typescript worktree add --detach /tmp/core-pin <the "Core u
 export OLD_CORE=/tmp/core-065 NEW_CORE=/tmp/core-pin
 ```
 
-- `peer-probe.mjs`: whether npm installs this package into an app on SvelteKit 2.9.0 and 2.10.0,
-  with this tree's peer fields and with 3.6.17's. Needs the npm registry; no core builds. Run
+- `peer-probe.mjs`: whether npm installs this package into an app on SvelteKit 2.9.0, 2.10.0 and
+  3.5.3, with this tree's peer fields and with 3.6.17's. Needs the npm registry; no core builds. Run
   `node _dev_/upgrade/peer-probe.mjs`. Backs row 1.
 - `core-surface.mjs`: what the surface a 3.6.17 app uses answers on both cores. That covers locale
   values, `detectPreferredLocale` and console output with debug off. It also checks every name and
@@ -27,3 +27,14 @@ export OLD_CORE=/tmp/core-065 NEW_CORE=/tmp/core-pin
   writes `results.md` and `results.json` to `$OUT`, or to a temp directory; its build files are
   removed whether or not the run succeeds. Takes about 35 s.
   Backs rows 6, 7, 10 and 11.
+
+## SvelteKit 3
+
+- `kit3-probe.mjs`: whether this package works in a SvelteKit 3 app, which has no
+  `svelte.config.js` and takes `preprocess` in `sveltekit({...})`. It packs the package, installs it
+  into a fresh Kit 3 app, and checks that `vite build` and `svelte-check` both run the transform,
+  that `svelte-check` is clean, that the server renders `$t()` and a `<Translate>` block holding a
+  variable, and, in Chromium, that `syncNavigation()` calls `notifyNavigation()` on a link
+  navigation and on a shallow `goto` (Kit 3 runs the navigation hooks for one; HINT-13). Needs the
+  npm registry and Playwright's Chromium. Run `npm run package && node _dev_/upgrade/kit3-probe.mjs`,
+  or name another Kit version as its argument. Takes about a minute.

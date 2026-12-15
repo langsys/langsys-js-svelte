@@ -1,7 +1,7 @@
 # The build transform: `langsysPreprocess()`
 
 ```js
-// svelte.config.js
+// svelte.config.js — SvelteKit 2, or Svelte with Vite and no SvelteKit
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { langsysPreprocess } from 'langsys-js-svelte/preprocess';
 
@@ -10,6 +10,19 @@ export default {
     // …
 };
 ```
+
+```js
+// vite.config.js — SvelteKit 3, which has no svelte.config.js
+import { sveltekit } from '@sveltejs/kit/vite';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { langsysPreprocess } from 'langsys-js-svelte/preprocess';
+
+export default {
+    plugins: [sveltekit({ preprocess: [vitePreprocess(), langsysPreprocess()] })],
+};
+```
+
+- **SvelteKit 3 has no `svelte.config.js`**: the list goes in the SvelteKit plugin's options in vite.config, as above, where `vite build`, the dev server and `svelte-check` 4.8 or later read it.
 
 - **Put it last.** It reads the markup the other preprocessors produce.
 - **It works the same under SvelteKit and Svelte on Vite**, and changes nothing outside `<Translate>`, `<Phrase>` and `` $t(`…`) `` template literals.

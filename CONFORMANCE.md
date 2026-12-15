@@ -381,7 +381,7 @@ npm run package && node _dev_/preprocess-entry.mjs                              
 **Upgrade audit from 3.6.17** — `_dev_/upgrade/README.md` says how to build the two cores:
 
 ```bash
-node _dev_/upgrade/peer-probe.mjs                                       # Kit 2.9.0: ERESOLVE with this tree's peers, 0 with 3.6.17's
+node _dev_/upgrade/peer-probe.mjs                                       # Kit 2.9.0: ERESOLVE with this tree's peers, 0 with 3.6.17's; Kit 3.5.3: 0
 OLD_CORE=… NEW_CORE=… node _dev_/upgrade/core-surface.mjs               # 32 names, 19 members, none missing
 OLD_CORE=… NEW_CORE=… node _dev_/upgrade/id-moves.mjs                   # 19/41 fixture ids move; 19/19 moved render source
 ```

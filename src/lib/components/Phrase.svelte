@@ -7,7 +7,7 @@
      *
      *   <Phrase category="ProductCard">Based on {reviewCount} <strong>reviews</strong></Phrase>
      *
-     * With `langsysPreprocess()` in svelte.config.js this registers
+     * With `langsysPreprocess()` in the `preprocess` list this registers
      * `Based on {review_count} {m0o}reviews{m0c}` once, with the count as a typed param, and
      * renders through the core's `renderBlock` on the server as in the browser. The inline markup
      * never reaches the translator: it becomes neutral `m<N>o`/`m<N>c` tokens and the real
